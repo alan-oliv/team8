@@ -18,8 +18,8 @@ Phase 1 is not a code change: no branch, no commit, no PR. Its terminal
 deliverable is a file in the session scratchpad.
 
 **REQUIRED SUB-SKILLS:** `team8:tasks` for the task contract, `team8:run` for
-dispatch and roster checks, `grimoire:alanizer` for every comment body,
-`grimoire:review-as-me` for Conventional Comments and the posting mechanics.
+dispatch and roster checks. Which skill writes the comment bodies is the
+user's choice, asked at the gate (step 5): the **voice skill**.
 
 ## Phase 1: review into files
 
@@ -50,6 +50,14 @@ dispatch and roster checks, `grimoire:alanizer` for every comment body,
 5. **Gate.** When all reports exist, print a table (PR, recommendation, finding
    count, headline), then ask with `AskUserQuestion`, header `Phase 2`:
    `Post or fix (Recommended)` / `Stop here`. Phase 2 starts only on `Post or fix`.
+   **The same call asks which skill writes the comments**, header `Voice`.
+   Its options are the skills in your available list that write in the user's
+   own voice or review a PR as them, up to three, by full name, the closest
+   fit first with "(Recommended)", then `No skill` last, described as "plain
+   comments, no voice pass". Another skill's name comes back in Other. If no
+   available skill fits, leave the `Voice` question out and say in one line
+   that the comments will be plain. The answer is the **voice skill** for the
+   rest of the run; `No skill`, or no question, means there is none.
 
 ## Phase 2: anchor, voice, pick, post or fix
 
@@ -58,15 +66,16 @@ dispatch and roster checks, `grimoire:alanizer` for every comment body,
    context line on the RIGHT side of a hunk, verified against the per-file patch
    from `gh api repos/<o>/<r>/pulls/<n>/files`; a finding with no diff line goes
    to `unanchored`; one comment per line, fold same-line findings; body is a plain
-   Conventional Comments label then text; read both alanizer reference files
-   before writing; validate with `jq`. File `<report>.comments.json`:
+   Conventional Comments label then text; with a voice skill, name it and say to
+   invoke it and follow it for every body; with none, say each body is plain,
+   one pointer and its fix; validate with `jq`. File `<report>.comments.json`:
    ```json
    {"pr":"<url>","recommendation":"approve-with-nits",
     "comments":[{"path":"...","line":123,"side":"RIGHT","body":"..."}],
     "unanchored":[{"body":"..."}]}
    ```
-7. **Pick one PR at a time**, the way `grimoire:review-as-me` steps 7 and 8
-   do. Print that PR's bodies verbatim, numbered from 1, unanchored items last,
+7. **Pick one PR at a time.** Print that PR's bodies verbatim, numbered from 1,
+   unanchored items last,
    then ask with `AskUserQuestion`:
    - **Items:** `multiSelect: true`, header `#<n>` (12 chars max), label
      `#k path:line` (`#k review body` when unanchored), the full body as
@@ -82,8 +91,8 @@ dispatch and roster checks, `grimoire:alanizer` for every comment body,
      call has a free slot, else in its own call.
 8. **Post** the PRs with an event. `review.json` holds `comments` = the picked
    anchored items and `body` = the picked unanchored bodies joined by blank
-   lines; `Request changes` with an empty body gets one alanized line pointing
-   at the blocking comment. Never include `event` in this POST: that submits
+   lines; `Request changes` with an empty body gets one line pointing at the
+   blocking comment, written with the voice skill when there is one. Never include `event` in this POST: that submits
    immediately and skips the count check.
    ```bash
    ALANIZED=1 gh api repos/<o>/<r>/pulls/<n>/reviews -X POST --input review.json --jq '"\(.state) id=\(.id) \(.html_url)"'
@@ -97,8 +106,8 @@ dispatch and roster checks, `grimoire:alanizer` for every comment body,
    teammate the picked numbers: `git fetch origin <head>` in the local clone of
    `<o>/<r>` (else `gh repo clone` it into the scratchpad), then
    `git worktree add --detach <scratchpad>/wt/<repo>-<n> origin/<head>`; apply
-   each item, run the repo's checks, commit by path with an alanized message and
-   no attribution, `git push origin HEAD:<head>`, reply with the SHAs. Nothing
+   each item, run the repo's checks, commit by path with no attribution, the
+   message written with the voice skill when there is one, `git push origin HEAD:<head>`, reply with the SHAs. Nothing
    is posted on the PR. In a stack each teammate pushes only its own head; the
    PRs above pick the fix up when the user restacks.
 10. **Report** one row per PR: event or `fixed`, items posted or commits pushed,
