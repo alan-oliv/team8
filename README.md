@@ -179,14 +179,14 @@ hands it the console. A tab on the bare URL follows whatever the console shows.
 
 ## Inside herdr
 
-If you run Claude Code inside [herdr](https://herdr.dev), install `team8-herdr`
+If you run Claude Code inside [herdr](https://herdr.dev), install `herdr@team8`
 instead. It is the same skills, agents and gates with no browser console: each
 teammate opens in its own herdr pane beside the lead, and herdr lists it as its
 own agent.
 
 ```bash
 claude plugin marketplace add alan-oliv/team8
-claude plugin install team8-herdr@team8
+claude plugin install herdr@team8
 # if the original is installed, turn it off: only one of the two can be on
 claude plugin disable team8@team8
 # then, inside Claude Code:

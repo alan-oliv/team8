@@ -12,7 +12,7 @@
       "description": "A live browser console for Claude Code agent teams."
     },
     {
-      "name": "team8-herdr",
+      "name": "herdr",
       "source": "./plugin-herdr",
       "description": "team8 for herdr: the same skills, each teammate in its own herdr pane, no browser console."
     }

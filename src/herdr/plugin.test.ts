@@ -28,9 +28,9 @@ describe('plugin-herdr, after build:herdr', () => {
     expect(herdr.version).toBe(json(path.join(ORIGINAL, '.claude-plugin/plugin.json')).version);
   });
 
-  it('is listed in the marketplace as team8-herdr', () => {
+  it('is listed in the marketplace as herdr', () => {
     const { plugins } = json(path.join(ROOT, '.claude-plugin/marketplace.json')) as { plugins: Array<{ name: string; source: string }> };
-    expect(plugins.find((p) => p.name === 'team8-herdr')?.source).toBe('./plugin-herdr');
+    expect(plugins.find((p) => p.name === 'herdr')?.source).toBe('./plugin-herdr');
   });
 
   it('carries the same skills, agents, gates and measure bundle as plugin/, byte for byte', () => {
