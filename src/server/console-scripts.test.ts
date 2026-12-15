@@ -265,7 +265,9 @@ describe('console-hint.sh', () => {
 });
 
 describe('task-gate.sh', () => {
-  const gate = (payload: unknown) => script('task-gate.sh', [], JSON.stringify(payload));
+  // TEAM8_TEAMMATE is pinned empty: this suite may itself run inside a pane teammate, which carries one.
+  const gate = (payload: unknown, env: Record<string, string> = {}) =>
+    script('task-gate.sh', [], JSON.stringify(payload), { TEAM8_TEAMMATE: '', ...env });
   const create = (metadata?: Record<string, unknown>) => ({
     tool_name: 'TaskCreate',
     tool_input: { subject: 's', description: 'd', ...(metadata ? { metadata } : {}) },
@@ -306,6 +308,23 @@ describe('task-gate.sh', () => {
   it('refuses a completion from a 2.1.296 teammate id, passes a plain subagent', async () => {
     expect((await gate(complete({ agentId: 'atrack-a-0123456789abcdef' }))).code).toBe(2);
     expect((await gate(complete({ agentId: 'a0123456789abcdef' }))).code).toBe(0);
+  });
+
+  it("refuses a pane teammate's completion without verified: no agent_id, named by TEAM8_TEAMMATE", async () => {
+    const run = await gate(complete({}), { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain('#3');
+    expect(run.stderr).toContain('verified');
+  });
+
+  it("passes a pane teammate's completion that carries verified", async () => {
+    const run = await gate(complete({ verified: 'npx vitest run → 12 passed' }), { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(run.code).toBe(0);
+  });
+
+  it("passes a plain subagent of a pane teammate: its own agent_id wins over TEAM8_TEAMMATE", async () => {
+    const run = await gate(complete({ agentId: 'a0123456789abcdef' }), { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(run.code).toBe(0);
   });
 
   it('passes everything when jq is missing', async () => {
