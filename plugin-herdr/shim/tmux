@@ -1,0 +1,96 @@
+#!/bin/bash
+# A stand-in for tmux, first on the lead's PATH inside herdr (commands/setup.md).
+# Claude Code places split-pane teammates by running `tmux -L claude-swarm-<pid> …`
+# (teammate mode tmux, $TMUX unset); this turns those calls into herdr panes.
+# Written against Claude Code 2.1.322: the calls are not a documented interface.
+set -u
+self=${0%/*}
+
+# Anything that is not one of Claude Code's team calls belongs to the real tmux.
+real_tmux() {
+  local dir rest='' IFS=:
+  for dir in $PATH; do
+    [ "$dir" -ef "$self" ] || rest="${rest:+$rest:}$dir"
+  done
+  PATH=$rest
+  command -v tmux >/dev/null 2>&1 || { echo "tmux is not installed" >&2; exit 1; }
+  exec tmux "$@"
+}
+
+case "${1:-}" in
+  -V) echo "tmux 3.5a"; exit 0 ;;
+  -L|-S)
+    sock=${2:-}; sock=${sock##*/}
+    case "$sock" in claude-swarm-*) shift 2 ;; *) real_tmux "$@" ;; esac ;;
+  *) real_tmux "$@" ;;
+esac
+
+st="${TMPDIR:-/tmp}/team8-herdr/$sock"
+mkdir -p "$st"
+
+# Claude Code runs new-session with a filtered environment, so the lead's herdr
+# variables are kept from an earlier call.
+if [ "${HERDR_ENV:-}" = 1 ]; then
+  export -p | grep '^declare -x HERDR_' > "$st/env"
+else
+  . "$st/env" 2>/dev/null
+fi
+# Without a herdr context the herdr CLI would act on the person's default session.
+[ "${HERDR_ENV:-}" = 1 ] || { echo "team8-herdr shim: not inside herdr" >&2; exit 1; }
+herdr=${HERDR_BIN_PATH:-herdr}
+
+# tmux pane ids are %N; herdr's are w<W>:p<P>.
+# shortcut: assumes fewer than 1000 panes in a workspace, widen the factor if herdr ever exceeds it.
+enc() { local w=${1%%:*} p=${1##*:p}; echo "%$(( ${w#w} * 1000 + p ))"; }
+dec() { local n=${1#%}; echo "w$(( n / 1000 )):p$(( n % 1000 ))"; }
+
+cmd=${1:-}; shift || true
+target='' title='' launch=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t) target=${2:-}; shift 2 2>/dev/null || shift ;;
+    -T) title=${2:-}; shift 2 2>/dev/null || shift ;;
+    -F|-s|-n|-l|-x|-y) shift 2 2>/dev/null || shift ;;
+    --) shift; launch="$*"; break ;;
+    *) shift ;;
+  esac
+done
+
+split() { "$herdr" pane split "$1" --direction "$2" --cwd "$PWD" --no-focus | jq -er '.result.pane.pane_id'; }
+
+case "$cmd" in
+  has-session) [ -s "$st/panes" ] ;;
+  new-session)
+    id=$(split "$HERDR_PANE_ID" right) || exit 1
+    echo "$id" > "$st/panes"
+    enc "$id" ;;
+  split-window)
+    # Claude Code names the pane to split; the oldest one is split instead, so
+    # teammate panes stay within a factor of two of each other.
+    oldest=$(head -n 1 "$st/panes")
+    id=$(split "$oldest" down) || exit 1
+    { tail -n +2 "$st/panes"; echo "$oldest"; echo "$id"; } > "$st/panes.new" && mv "$st/panes.new" "$st/panes"
+    enc "$id" ;;
+  list-panes) [ -f "$st/panes" ] && while read -r id; do enc "$id"; done < "$st/panes" ;;
+  list-windows) echo swarm-view ;;
+  select-pane)
+    [ -n "$title" ] || exit 0
+    echo "$title" > "$st/name.${target#%}"
+    "$herdr" pane rename "$(dec "$target")" "$title" >/dev/null ;;
+  respawn-pane)
+    id=$(dec "$target"); script="$st/run.${target#%}.sh"
+    agent=$(printf '%s\n' "$launch" | sed -n 's/.*--agent-id \([^ ]*\).*/\1/p')
+    # A file, since macOS caps a typed line near 1024 bytes and the launch command is longer.
+    printf "export TEAM8_TEAMMATE='%s'\n%s\n" "$agent" "$launch" > "$script"
+    "$herdr" pane run "$id" "sh '$script'" >/dev/null || exit 1
+    name=$(tr 'A-Z' 'a-z' < "$st/name.${target#%}" 2>/dev/null)
+    # herdr only knows the agent once it has seen the process, so the rename retries for 30 s.
+    [ -z "$name" ] || ( for _ in $(seq 60); do "$herdr" agent rename "$id" "$name" >/dev/null 2>&1 && break; sleep 0.5; done ) >/dev/null 2>&1 &
+    ;;
+  kill-pane)
+    id=$(dec "$target")
+    "$herdr" pane close "$id" >/dev/null
+    grep -v -x -F "$id" "$st/panes" > "$st/panes.new"; mv "$st/panes.new" "$st/panes" ;;
+  set-option|select-layout|resize-pane) ;;
+  *) echo "team8-herdr shim: unsupported tmux call '$cmd' (written for Claude Code 2.1.322)" >&2; exit 1 ;;
+esac
