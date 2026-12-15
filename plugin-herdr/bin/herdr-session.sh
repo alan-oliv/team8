@@ -15,7 +15,7 @@ fi
 if [ "${HERDR_ENV:-}" = 1 ] && [ -z "${TEAM8_TEAMMATE:-}" ]; then
   case ":$PATH:" in
     *":$dir/shim:"*) ;;
-    *) printf '%s\n' '{"systemMessage":"team8: this session is inside herdr but was not started through the claude() function that /team8:setup installs, so its teammates will not open as herdr panes."}' ;;
+    *) printf '%s\n' '{"systemMessage":"team8: this session is inside herdr but was not started through the claude() function that /team8:setup installs, so its teammates will not open as herdr panes.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"team8: this session is inside herdr but was not started through the claude() function that /team8:setup installs, so its teammates will not open as herdr panes. Tell the person this before you spawn a team."}}' ;;
   esac
 fi
 exit 0

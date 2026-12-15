@@ -49,8 +49,7 @@ claude plugin list 2>/dev/null | grep -B1 -A4 team8 || echo 'PLUGIN MISSING'
 ## 1. Read what is there now
 
 ```bash
-CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-case "$SHELL" in */zsh) RC="$HOME/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; case "$SHELL" in */zsh) RC="${ZDOTDIR:-$HOME}/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
 echo "$CFG"; [ -f "$CFG" ] && jq '{env, teammateMode}' "$CFG" || echo '{}'
 echo "$RC"; grep -n -E '^[[:space:]]*(alias[[:space:]]+claude=|(function[[:space:]]+)?claude[[:space:]]*\(\))|team8-herdr' "$RC" 2>/dev/null
 ```
@@ -77,6 +76,7 @@ never on a teammate's say-so.
 Back both files up first, next to themselves:
 
 ```bash
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; case "$SHELL" in */zsh) RC="${ZDOTDIR:-$HOME}/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
 STAMP=$(date +%s)
 cp "$CFG" "$CFG.before-team8-herdr-$STAMP" 2>/dev/null || true
 cp "$RC" "$RC.before-team8-herdr-$STAMP" 2>/dev/null || true
@@ -87,6 +87,7 @@ cp "$RC" "$RC.before-team8-herdr-$STAMP" 2>/dev/null || true
 **`env`**: both as the string `"1"`, every other key left alone:
 
 ```bash
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; case "$SHELL" in */zsh) RC="${ZDOTDIR:-$HOME}/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
 [ -f "$CFG" ] || echo '{}' > "$CFG"
 tmp=$(mktemp) && jq '.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1" | .env.CLAUDE_CODE_ENABLE_TODO_TOOLS = "1"' "$CFG" > "$tmp" && cat "$tmp" > "$CFG" && rm "$tmp"
 ```
@@ -97,9 +98,10 @@ If either had a different value, record the old one in your report.
 the block. It is written with `cat >` so a symlinked rc file stays a symlink:
 
 ```bash
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; case "$SHELL" in */zsh) RC="${ZDOTDIR:-$HOME}/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
 BLOCK='# >>> team8-herdr >>>
 claude() {
-  if [ "$HERDR_ENV" = 1 ]; then
+  if [ "${HERDR_ENV:-}" = 1 ]; then
     PATH="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8-herdr/shim:$PATH" command claude --teammate-mode tmux "$@"
   else
     command claude "$@"
@@ -107,8 +109,17 @@ claude() {
 }
 # <<< team8-herdr <<<'
 touch "$RC"
-tmp=$(mktemp) && sed '/^# >>> team8-herdr >>>$/,/^# <<< team8-herdr <<<$/d' "$RC" > "$tmp" && printf '%s\n' "$BLOCK" >> "$tmp" && cat "$tmp" > "$RC" && rm "$tmp"
+open=$(grep -c '^# >>> team8-herdr >>>$' "$RC"); close=$(grep -c '^# <<< team8-herdr <<<$' "$RC")
+if [ "$open" != "$close" ] || [ "$open" -gt 1 ]; then
+  echo "STOP: $RC has $open opening and $close closing team8-herdr markers; nothing written"
+else
+  tmp=$(mktemp) && sed '/^# >>> team8-herdr >>>$/,/^# <<< team8-herdr <<<$/d' "$RC" > "$tmp" &&
+    { [ -z "$(tail -c 1 "$tmp")" ] || echo >> "$tmp"; } && printf '%s\n' "$BLOCK" >> "$tmp" && cat "$tmp" > "$RC" && rm "$tmp"
+fi
 ```
+
+If it prints STOP, do not write: show the person the lines and let them fix the
+markers by hand.
 
 ## 4. Prove both files parse
 
@@ -116,11 +127,17 @@ A broken `settings.json` breaks Claude Code, and a broken rc file breaks every
 new shell, so never leave without checking:
 
 ```bash
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; case "$SHELL" in */zsh) RC="${ZDOTDIR:-$HOME}/.zshrc" ;; */bash) RC="$HOME/.bashrc" ;; esac
 jq -e . "$CFG" >/dev/null && echo "settings.json parses"
 case "$SHELL" in */zsh) zsh -n "$RC" ;; */bash) bash -n "$RC" ;; esac && echo "$RC parses"
+case "$SHELL" in */zsh) zsh -lic 'type claude' ;; */bash) bash -lic 'type claude' ;; esac 2>/dev/null | head -1
 ```
 
-If either fails, restore that file's backup immediately and report what happened.
+If either parse check fails, restore that file's backup immediately and report
+what happened. The last line should say `claude` is a shell function. If it does
+not, the person's login shell does not read `$RC` (on macOS, bash reads
+`~/.bash_profile`): tell them to source `$RC` from the file it does read; do not
+edit that other file.
 
 ## 5. Report
 

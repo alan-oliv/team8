@@ -16,6 +16,7 @@ const LAUNCH =
 // Logs every call; answers a pane split with the next pane id, as herdr does.
 const HERDR_STUB = `#!/bin/bash
 echo "$*" >> "$HERDR_STUB_LOG"
+[ "\${HERDR_STUB_FAIL:-}" = 1 ] && exit 1
 if [ "$1 $2" = "pane split" ]; then
   n=$(( $(cat "$HERDR_STUB_LOG.n" 2>/dev/null || echo 1) + 1 ))
   echo "$n" > "$HERDR_STUB_LOG.n"
@@ -68,10 +69,9 @@ describe('plugin-herdr/shim/tmux', () => {
     expect(await herdrCalls()).toEqual([]);
   });
 
-  it('opens the first teammate to the right of the lead, even when new-session arrives without the herdr variables', async () => {
+  it('opens the first teammate to the right of the lead', async () => {
     expect((await tmux(HAS_SESSION)).code).toBe(1);
-    const filtered = { TMPDIR: tmp, PATH: `${shim}:${realDir}:${process.env.PATH}` };
-    expect(await tmux(NEW_SESSION, filtered)).toMatchObject({ code: 0, stdout: '%1002' });
+    expect(await tmux(NEW_SESSION)).toMatchObject({ code: 0, stdout: '%1002' });
     expect((await herdrCalls())[0]).toMatch(/^pane split w1:p1 --direction right --cwd \S+ --no-focus$/);
     expect((await tmux(HAS_SESSION)).code).toBe(0);
     expect((await tmux(LIST_PANES)).stdout).toBe('%1002');
@@ -108,6 +108,19 @@ describe('plugin-herdr/shim/tmux', () => {
     expect(await herdrCalls()).toContain('pane close w1:p2');
     expect((await tmux(LIST_PANES)).stdout).toBe('%1003');
     expect((await tmux([...SWARM, 'kill-pane', '-t', '%1003'])).code).toBe(0);
+    await expect(fs.stat(path.join(tmp, 'team8-herdr', 'claude-swarm-4242'))).rejects.toThrow();
+    expect((await tmux(HAS_SESSION)).code).toBe(1);
+  });
+
+  it('keeps its state private to the person running it', async () => {
+    await tmux(NEW_SESSION);
+    await tmux([...SWARM, 'respawn-pane', '-k', '-t', '%1002', '--', LAUNCH]);
+    const dir = path.join(tmp, 'team8-herdr', 'claude-swarm-4242');
+    for (const p of [dir, path.join(dir, 'run.1002.sh')]) expect((await fs.stat(p)).mode & 0o077, p).toBe(0);
+  });
+
+  it('fails when herdr fails, and opens no session', async () => {
+    expect((await tmux(NEW_SESSION, { ...inHerdr(), HERDR_STUB_FAIL: '1' })).code).not.toBe(0);
     expect((await tmux(HAS_SESSION)).code).toBe(1);
   });
 

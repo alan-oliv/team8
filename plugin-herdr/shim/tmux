@@ -4,6 +4,7 @@
 # (teammate mode tmux, $TMUX unset); this turns those calls into herdr panes.
 # Written against Claude Code 2.1.322: the calls are not a documented interface.
 set -u
+umask 077
 self=${0%/*}
 
 # Anything that is not one of Claude Code's team calls belongs to the real tmux.
@@ -25,19 +26,15 @@ case "${1:-}" in
   *) real_tmux "$@" ;;
 esac
 
-st="${TMPDIR:-/tmp}/team8-herdr/$sock"
-mkdir -p "$st"
-
-# Claude Code runs new-session with a filtered environment, so the lead's herdr
-# variables are kept from an earlier call.
-if [ "${HERDR_ENV:-}" = 1 ]; then
-  export -p | grep '^declare -x HERDR_' > "$st/env"
-else
-  . "$st/env" 2>/dev/null
-fi
 # Without a herdr context the herdr CLI would act on the person's default session.
 [ "${HERDR_ENV:-}" = 1 ] || { echo "team8-herdr shim: not inside herdr" >&2; exit 1; }
 herdr=${HERDR_BIN_PATH:-herdr}
+
+# The state holds a script that is run in a pane, so it must be ours alone:
+# on Linux ${TMPDIR:-/tmp} is shared and another user could plant it.
+root="${TMPDIR:-/tmp}/team8-herdr"; st="$root/$sock"
+mkdir -p "$st"
+{ [ ! -L "$root" ] && [ -O "$root" ] && [ -O "$st" ]; } || { echo "team8-herdr shim: $root is not a folder you own" >&2; exit 1; }
 
 # tmux pane ids are %N; herdr's are w<W>:p<P>.
 # shortcut: assumes fewer than 1000 panes in a workspace, widen the factor if herdr ever exceeds it.
@@ -90,7 +87,8 @@ case "$cmd" in
   kill-pane)
     id=$(dec "$target")
     "$herdr" pane close "$id" >/dev/null
-    grep -v -x -F "$id" "$st/panes" > "$st/panes.new"; mv "$st/panes.new" "$st/panes" ;;
+    grep -v -x -F "$id" "$st/panes" > "$st/panes.new"; mv "$st/panes.new" "$st/panes"
+    [ -s "$st/panes" ] || rm -rf "$st" ;;
   set-option|select-layout|resize-pane) ;;
   *) echo "team8-herdr shim: unsupported tmux call '$cmd' (written for Claude Code 2.1.322)" >&2; exit 1 ;;
 esac

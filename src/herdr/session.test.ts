@@ -37,7 +37,9 @@ describe('plugin-herdr/bin/herdr-session.sh', () => {
   it('tells a lead inside herdr that was not started through the claude() function', async () => {
     const { code, stdout } = await run({ CLAUDE_PLUGIN_ROOT: '/p', HERDR_ENV: '1' });
     expect(code).toBe(0);
-    expect(JSON.parse(stdout).systemMessage).toContain('/team8:setup');
+    const out = JSON.parse(stdout);
+    expect(out.systemMessage).toContain('/team8:setup');
+    expect(out.hookSpecificOutput.additionalContext).toContain('/team8:setup');
   });
 
   it('says nothing to a lead that has the shim on its PATH', async () => {
