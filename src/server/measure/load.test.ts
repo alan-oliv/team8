@@ -69,6 +69,54 @@ describe('findSession', () => {
       ['rows#2', 'agent-arows-0000000000000000.jsonl'],
     ]);
   });
+  it('finds a teammate that ran in its own pane: a sibling session whose records name the team', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'measure-'));
+    const project = path.join(home, 'projects', '-Users-x-code');
+    const sid = 'c96d3e91-280b-434c-8756-9b9230608370';
+    await mkdir(project, { recursive: true });
+    await mkdir(path.join(home, 'teams', 'herd'), { recursive: true });
+    await writeFile(path.join(home, 'teams', 'herd', 'config.json'), JSON.stringify({ leadSessionId: sid }));
+    await mkdir(path.join(home, 'teams', 'other'), { recursive: true });
+    await writeFile(path.join(home, 'teams', 'other', 'config.json'), JSON.stringify({ leadSessionId: 'someone-else' }));
+    await writeFile(
+      path.join(project, `${sid}.jsonl`),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: at(0),
+        message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 't1', name: 'Agent', input: { name: 'delta', subagent_type: 'team8:executor-low', prompt: 'p' } }] },
+      }) + '\n',
+    );
+    const mate = (uuid: string, s: number, teamName: string, agentName: string) =>
+      rec(uuid, s, { type: 'user', teamName, agentName, message: { role: 'user', content: 'go' } }) + '\n';
+    await writeFile(path.join(project, 'aaaa.jsonl'), mate('u1', 9, 'herd', 'echo')); // a named team, through its roster
+    await writeFile(path.join(project, 'bbbb.jsonl'), mate('u2', 5, 'session-c96d3e91', 'delta')); // the default team name
+    await writeFile(path.join(project, 'cccc.jsonl'), mate('u3', 1, 'other', 'zed')); // another lead's team
+    await writeFile(path.join(project, 'dddd.jsonl'), ask('u4', 2) + '\n'); // a plain session
+
+    const files = await findSession(home, sid);
+    expect(files?.agents.map((a) => [a.name, a.role, path.basename(a.path)])).toEqual([
+      ['delta', 'executor', 'bbbb.jsonl'],
+      ['echo', 'other', 'aaaa.jsonl'],
+    ]);
+    expect((await loadTraces(files!)).map((t) => t.name)).toEqual(['team-lead', 'delta', 'echo']);
+  });
+
+  it('numbers a pane teammate respawned under the same name, in the order the sessions started', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'measure-'));
+    const project = path.join(home, 'projects', '-Users-x-code');
+    await mkdir(project, { recursive: true });
+    await writeFile(path.join(project, 'c96d3e91-0000.jsonl'), ask('l1', 0) + '\n');
+    const mate = (uuid: string, s: number) =>
+      rec(uuid, s, { type: 'user', teamName: 'session-c96d3e91', agentName: 'delta', message: { role: 'user', content: 'go' } }) + '\n';
+    await writeFile(path.join(project, 'aaaa.jsonl'), mate('u1', 8));
+    await writeFile(path.join(project, 'zzzz.jsonl'), mate('u2', 4));
+
+    const files = await findSession(home, 'c96d3e91-0000');
+    expect(files?.agents.map((a) => [a.name, path.basename(a.path)])).toEqual([
+      ['delta', 'zzzz.jsonl'],
+      ['delta#2', 'aaaa.jsonl'],
+    ]);
+  });
 });
 
 describe('loadTraces', () => {
