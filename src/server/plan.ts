@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import type { PlanProgress } from '../shared/domain';
-import type { TranscriptRecord } from '../shared/transcript';
+import { recordOf } from '../shared/providers/claude';
+import type { SessionRecord } from '../shared/record';
 import type { TranscriptPayload } from './project';
 import type { StoredEvent } from './store';
 import { parsePlan, sectionOf } from '../../plugin/hooks/team';
@@ -8,17 +9,13 @@ import { parsePlan, sectionOf } from '../../plugin/hooks/team';
 export { parsePlan, sectionOf };
 
 const PLAN_PATH = /\/docs\/team8\/plans\/[^/]+\.md$/;
-type ToolUse = { type?: string; name?: string; input?: { file_path?: unknown } };
 
 /** The plan file one record writes or edits, if it writes one. */
-export function planWriteOf(rec: TranscriptRecord): string | undefined {
-  const content = rec.message?.content;
-  if (!Array.isArray(content)) return undefined;
+export function planWriteOf(rec: SessionRecord): string | undefined {
   let found: string | undefined;
-  for (const block of content as ToolUse[]) {
-    if (block.type !== 'tool_use' || (block.name !== 'Write' && block.name !== 'Edit')) continue;
-    const file = block.input?.file_path;
-    if (typeof file === 'string' && PLAN_PATH.test(file)) found = file;
+  for (const part of rec.parts) {
+    if (part.kind !== 'toolCall') continue;
+    for (const edit of part.edits ?? []) if (PLAN_PATH.test(edit.path)) found = edit.path;
   }
   return found;
 }
@@ -34,7 +31,7 @@ export function planPathOf(events: StoredEvent[], lead: string): string | undefi
     if (ev.kind !== 'transcript') continue;
     const payload = ev.payload as TranscriptPayload;
     if (payload.agent !== lead) continue;
-    for (const rec of payload.records) found = planWriteOf(rec) ?? found;
+    for (const rec of payload.records) found = planWriteOf(recordOf(rec)) ?? found;
   }
   return found;
 }

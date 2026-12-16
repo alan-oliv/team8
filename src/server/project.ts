@@ -38,9 +38,9 @@ import {
   fullLineText,
   toTranscriptLines,
   isPromptTurn,
-  type TranscriptRecord,
   toolErrorsOf,
 } from '../shared/transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from '../shared/providers/claude';
 import {
   mergeMail,
   parseInboxEntry,
@@ -225,11 +225,11 @@ function waitingLine(card: NeedsYouItem, ts: number): TranscriptLine {
 }
 
 function linesOf(rec: TranscriptRecord, agent: string): TranscriptLine[] {
-  if (!memoisable(rec)) return toTranscriptLines(rec, agent);
+  if (!memoisable(rec)) return toTranscriptLines(recordOf(rec), agent);
   const byAgent = lineMemo.get(rec) ?? new Map<string, TranscriptLine[]>();
   let lines = byAgent.get(agent);
   if (!lines) {
-    lines = toTranscriptLines(rec, agent);
+    lines = toTranscriptLines(recordOf(rec), agent);
     byAgent.set(agent, lines);
     lineMemo.set(rec, byAgent);
   }
@@ -241,10 +241,10 @@ function linesOf(rec: TranscriptRecord, agent: string): TranscriptLine[] {
 const NO_TOOL = Symbol('no tool');
 const toolMemo = new WeakMap<TranscriptRecord, string | typeof NO_TOOL>();
 function toolOf(rec: TranscriptRecord): string | undefined {
-  if (!memoisable(rec)) return currentToolOf(rec);
+  if (!memoisable(rec)) return currentToolOf(recordOf(rec));
   const hit = toolMemo.get(rec);
   if (hit !== undefined) return hit === NO_TOOL ? undefined : hit;
-  const tool = currentToolOf(rec);
+  const tool = currentToolOf(recordOf(rec));
   toolMemo.set(rec, tool ?? NO_TOOL);
   return tool;
 }
@@ -257,10 +257,10 @@ function toolOf(rec: TranscriptRecord): string | undefined {
  */
 const spawnMemo = new WeakMap<TranscriptRecord, SpawnEvent[]>();
 function spawnEventsFor(rec: TranscriptRecord): SpawnEvent[] {
-  if (!memoisable(rec)) return spawnEventsOf(rec);
+  if (!memoisable(rec)) return spawnEventsOf(recordOf(rec));
   let events = spawnMemo.get(rec);
   if (events === undefined) {
-    events = spawnEventsOf(rec);
+    events = spawnEventsOf(recordOf(rec));
     spawnMemo.set(rec, events);
   }
   return events;
@@ -337,7 +337,7 @@ export function transcriptLineText(
     if (p.agent !== agent) continue;
     for (const rec of p.records) {
       if (rec.uuid !== uuid) continue;
-      return fullLineText(rec, index);
+      return fullLineText(recordOf(rec), index);
     }
   }
   return undefined;
@@ -445,7 +445,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
           applySpawnEvents(spawns, spawnEventsFor(rec));
           const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
           if (!Number.isNaN(ts) && !isAfterStop(rec)) bump(p.agent, ts);
-          if (!Number.isNaN(ts)) for (const text of toolErrorsOf(rec)) mark(p.agent, ts, 'tool_error', text);
+          if (!Number.isNaN(ts)) for (const text of toolErrorsOf(recordOf(rec))) mark(p.agent, ts, 'tool_error', text);
         }
         records.set(p.agent, list);
         seenRecords.set(p.agent, seen);
@@ -605,7 +605,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
     // No snapshot means an old log, or a test log the ingest did not write: fall
     // back to the records, which is exactly what this did before they existed.
     const carried = usageTotals.get(id.name);
-    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs));
+    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs.map(recordOf)));
     totalTokens += carried ? carried.tokens : tokensOf(usage);
 
     // Only the last PROJECTED_TRANSCRIPT_LINES survive the slice below, so walk
@@ -664,13 +664,13 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
       color: id.color,
       status,
       currentTool: currentTool.get(id.name),
-      turns: recs.reduce((n, rec) => n + (isPromptTurn(rec) ? 1 : 0), 0),
+      turns: recs.reduce((n, rec) => n + (isPromptTurn(recordOf(rec)) ? 1 : 0), 0),
       turnStartedAt: recs.reduce<number | undefined>((at, rec) => {
-        if (!isPromptTurn(rec)) return at;
+        if (!isPromptTurn(recordOf(rec))) return at;
         const t = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
         return Number.isFinite(t) ? t : at;
       }, undefined),
-      contextTokens: sub?.tokenCount ?? contextOccupancy(recs),
+      contextTokens: sub?.tokenCount ?? contextOccupancy(recs.map(recordOf)),
       contextLimit: resolved.window,
       compactAt: resolved.compactAt,
       costUsd: carried ? carried.costUsd : totalCost(usage),

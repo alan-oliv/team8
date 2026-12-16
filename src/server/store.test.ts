@@ -14,6 +14,7 @@ import {
 } from './store';
 import { project } from './project';
 import type { NeedsYouItem } from '../shared/domain';
+import { recordOf } from '../shared/providers/claude';
 import { dedupeUsage, usageRecordsOf } from '../shared/usage';
 import { splitTok } from '../shared/cost';
 
@@ -494,7 +495,7 @@ describe('transcript retention', () => {
       const allRecords = Array.from({ length: PRUNE_EVERY - 1 }, (_, i) =>
         spend('a', i === PRUNE_EVERY - 2 ? 'last' : `b${i}`, 200),
       ).flat();
-      const whole = splitTok(dedupeUsage(usageRecordsOf(allRecords)));
+      const whole = splitTok(dedupeUsage(usageRecordsOf(allRecords.map(recordOf))));
 
       expect(recordsIn(store.replay())).toBe(TRANSCRIPT_RECORDS_PER_AGENT);
       expect(splitOfAgent(store.replay())).toEqual(whole);

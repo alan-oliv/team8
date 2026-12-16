@@ -15,7 +15,8 @@ import {
 import { dedupeUsage, tokensOf, totalCost, usageRecordsOf } from '../../shared/usage';
 import { splitTok } from '../../shared/cost';
 import { buildRoster } from '../../shared/roster';
-import { toTranscriptLines, type TranscriptRecord } from '../../shared/transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
+import { toTranscriptLines } from '../../shared/transcript';
 import { project } from '../project';
 import { foldWorkflows } from '../workflow';
 import type { Agent, WorkflowRun } from '../../shared/domain';
@@ -390,7 +391,7 @@ describe('an Edit tool_use reaches the store with its old_string/new_string inta
     });
 
     // And the whole point: toTranscriptLines can now build a real Diff from it.
-    const line = toTranscriptLines(stored!, 'probe-charlie')[0];
+    const line = toTranscriptLines(recordOf(stored!), 'probe-charlie')[0];
     expect(line.diff).toEqual({
       path: '/repo/a.ts',
       added: 1,
@@ -911,7 +912,7 @@ describe('transcript batching', () => {
     // Reassembled, the batches are the file, in file order.
     expect(payloads.flatMap((p) => p.records.map((r) => r.uuid))).toEqual(records.map((r) => r.uuid));
 
-    const expected = dedupeUsage(usageRecordsOf(records));
+    const expected = dedupeUsage(usageRecordsOf(records.map(recordOf)));
     expect(payloads.at(-1)!.totals!.costUsd).toBeCloseTo(totalCost(expected), 12);
     expect(payloads.at(-1)!.totals!.tokens).toBe(tokensOf(expected));
   });
@@ -953,7 +954,7 @@ describe('transcript batching', () => {
       const kept = stored.reduce((n, p) => n + p.records.length, 0);
       expect(kept).toBeLessThan(records.length);
       expect(stored.at(-1)!.totals!.costUsd).toBeCloseTo(
-        totalCost(dedupeUsage(usageRecordsOf(records))),
+        totalCost(dedupeUsage(usageRecordsOf(records.map(recordOf)))),
         12,
       );
     } finally {
@@ -978,7 +979,7 @@ describe('transcript batching', () => {
       await ingest.sweep();
       const first = of(store.replay(), 'transcript');
       expect(first).toHaveLength(1);
-      const truth = totalCost(dedupeUsage(usageRecordsOf(records)));
+      const truth = totalCost(dedupeUsage(usageRecordsOf(records.map(recordOf))));
       expect((first[0].payload as TranscriptPayload).totals!.costUsd).toBeCloseTo(truth, 12);
 
       // A console restart loses the tail offset, so the whole file is read
@@ -1108,8 +1109,8 @@ describe('a stranger that shares a teammate name', () => {
       );
       await ingest.sweep(); // and our teammate says one more thing
 
-      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(all))), 12);
-      const truthSplit = splitTok(dedupeUsage(usageRecordsOf(all)));
+      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(all.map(recordOf)))), 12);
+      const truthSplit = splitTok(dedupeUsage(usageRecordsOf(all.map(recordOf))));
       expect(storedTotals().split).toEqual(truthSplit);
     } finally {
       ingest.close();
@@ -1173,7 +1174,7 @@ describe('a stranger that shares a teammate name', () => {
       );
       await ingest.sweep();
 
-      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(ours))), 12);
+      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(ours.map(recordOf)))), 12);
       expect(storedRecords()).toBe(2);
     } finally {
       ingest.close();
@@ -1216,7 +1217,7 @@ describe('a stranger that shares a teammate name', () => {
       'probe-charlie',
       'twin',
     ]);
-    const truth = totalCost(dedupeUsage(usageRecordsOf(ours)));
+    const truth = totalCost(dedupeUsage(usageRecordsOf(ours.map(recordOf))));
     expect(state.agents.find((a) => a.name === 'twin')!.costUsd).toBeCloseTo(truth, 12);
     expect(state.totalCostUsd!).toBeCloseTo(truth, 12);
     expect(storedRecords()).toBe(ours.length);
@@ -1293,7 +1294,7 @@ describe('a transcript FILE is the identity, not the name it carries', () => {
     );
 
   const costOf = (records: unknown[]) =>
-    totalCost(dedupeUsage(usageRecordsOf(records as TranscriptRecord[])));
+    totalCost(dedupeUsage(usageRecordsOf((records as TranscriptRecord[]).map(recordOf))));
   const worker = () => project(store.replay(), false).agents.find((a) => a.name === 'worker')!;
   const storedRecords = () =>
     of(store.replay(), 'transcript').reduce(
@@ -1848,7 +1849,7 @@ describe('lead session chain (/branch)', () => {
       expect(lead.transcript.map((l) => l.text)).toEqual(['pre 0', 'pre 1', 'pre 2', 'post 0', 'post 1']);
       // Cost grows by exactly the new content — the shared prefix's message
       // ids collide across the two files, so totalsFor's merge cannot double them.
-      const expected = totalCost(dedupeUsage(usageRecordsOf([...before, ...after])));
+      const expected = totalCost(dedupeUsage(usageRecordsOf([...before, ...after].map(recordOf))));
       expect(lead.costUsd).toBeCloseTo(expected, 9);
       expect(lead.costUsd).toBeGreaterThan(preCost);
     } finally {
@@ -1880,7 +1881,7 @@ describe('lead session chain (/branch)', () => {
     const mate = project(store.replay(), false).agents.find((a) => a.name === 'newmate');
     expect(mate).toBeDefined();
     expect(mate!.transcript.length).toBeGreaterThan(0);
-    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords))), 9);
+    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords.map(recordOf)))), 9);
   });
 
   it('PROOF: a session not forked from ours stays out of the roster, the feed and totalCostUsd', async () => {
@@ -1910,7 +1911,7 @@ describe('lead session chain (/branch)', () => {
     const state = project(store.replay(), false);
     expect(state.agents.map((a) => a.name)).not.toContain('stranger');
     expect(state.agents.flatMap((a) => a.transcript).some((l) => l.text.includes('stranger'))).toBe(false);
-    expect(state.totalCostUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(leadRecords))), 9);
+    expect(state.totalCostUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(leadRecords.map(recordOf)))), 9);
   });
 });
 
@@ -2210,9 +2211,9 @@ describe('subagent trees', () => {
       .filter(Boolean)
       .map((line) => JSON.parse(line) as TranscriptRecord);
     expect(state.totalCostUsd).toBeCloseTo(
-      totalCost(usageRecordsOf(tree.parent.records as TranscriptRecord[])) +
-        totalCost(usageRecordsOf(charlie)) +
-        totalCost(usageRecordsOf(sub('ascout-0011223344556677').records as TranscriptRecord[])),
+      totalCost(usageRecordsOf((tree.parent.records as TranscriptRecord[]).map(recordOf))) +
+        totalCost(usageRecordsOf(charlie.map(recordOf))) +
+        totalCost(usageRecordsOf((sub('ascout-0011223344556677').records as TranscriptRecord[]).map(recordOf))),
       9,
     );
   });
@@ -2470,7 +2471,7 @@ describe('tmux-backend teammates', () => {
     const mate = project(store.replay(), false).agents.find((a) => a.name === MATE);
     expect(mate).toBeDefined();
     expect(mate!.transcript.map((l) => l.text)).toEqual(['mate 0', 'mate 1', 'mate 2', 'mate 3', 'mate 4']);
-    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords))), 9);
+    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords.map(recordOf)))), 9);
   });
 
   it("keeps a sibling session that names another team out, even under a member's name", async () => {

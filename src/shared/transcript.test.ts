@@ -6,12 +6,11 @@ import {
   currentToolOf,
   DECLINE_MESSAGE,
   isPromptTurn,
-  parseLine,
   toTranscriptLines,
   TRANSCRIPT_TEXT_CAP,
-  type TranscriptRecord,
   toolErrorsOf,
 } from './transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from './providers/claude';
 
 const raw = readFileSync(
   new URL('../../fixtures/transcript-agent-aprobe-alpha-84fd551b27de6433.jsonl', import.meta.url),
@@ -67,7 +66,7 @@ describe('parseLine', () => {
     for (const line of stateLines) {
       const parsed = parseLine(line);
       expect(parsed).not.toBeNull();
-      expect(toTranscriptLines(parsed!)).toEqual([]);
+      expect(toTranscriptLines(recordOf(parsed!))).toEqual([]);
     }
   });
 
@@ -88,7 +87,7 @@ describe('toTranscriptLines', () => {
   // arrives in the same envelope as any other message, so it is attributed to
   // whoever spawned the agent rather than left an anonymous prompt.
   it('maps the spawn prompt to an attributed ✉ line with the wrapper stripped', () => {
-    const lines = toTranscriptLines(records[0]);
+    const lines = toTranscriptLines(recordOf(records[0]));
     expect(lines).toHaveLength(1);
     expect(lines[0].marker).toBe('✉');
     expect(lines[0].sender).toBe('team-lead');
@@ -103,7 +102,7 @@ describe('toTranscriptLines', () => {
   });
 
   it('maps assistant text to ⏺', () => {
-    const lines = toTranscriptLines(records[3]);
+    const lines = toTranscriptLines(recordOf(records[3]));
     expect(lines).toEqual([
       {
         id: 'ee1047d2-53a6-458e-ab4f-08286f35e1d0#0',
@@ -115,19 +114,19 @@ describe('toTranscriptLines', () => {
   });
 
   it('maps assistant tool_use to ⏺ with the salient input', () => {
-    expect(toTranscriptLines(records[4])[0]).toEqual({
+    expect(toTranscriptLines(recordOf(records[4]))[0]).toEqual({
       id: '5412b8c2-5d6d-4ab3-8e71-04873ee86f26#0',
       marker: '⏺',
       text: 'Bash(sleep 10)',
       ts: 1787843385568,
     });
-    expect(toTranscriptLines(records[5])[0].text).toBe('ToolSearch(select:TaskList,TaskUpdate,SendMessage)');
-    expect(toTranscriptLines(records[8])[0].text).toBe('TaskList');
-    expect(toTranscriptLines(records[19])[0].text).toBe('TaskUpdate(1)');
+    expect(toTranscriptLines(recordOf(records[5]))[0].text).toBe('ToolSearch(select:TaskList,TaskUpdate,SendMessage)');
+    expect(toTranscriptLines(recordOf(records[8]))[0].text).toBe('TaskList');
+    expect(toTranscriptLines(recordOf(records[19]))[0].text).toBe('TaskUpdate(1)');
   });
 
   it('maps a plain tool_result to ⎿', () => {
-    const lines = toTranscriptLines(records[7]);
+    const lines = toTranscriptLines(recordOf(records[7]));
     expect(lines).toEqual([
       {
         id: '1718c095-a1ed-4ac6-93ac-5d456ee54f88#0',
@@ -136,15 +135,15 @@ describe('toTranscriptLines', () => {
         ts: 1787843395618,
       },
     ]);
-    expect(toTranscriptLines(records[9])[0].marker).toBe('⎿');
+    expect(toTranscriptLines(recordOf(records[9]))[0].marker).toBe('⎿');
     // Two task rows, on two lines — they used to be run together into one.
-    expect(toTranscriptLines(records[9])[0].text).toBe(
+    expect(toTranscriptLines(recordOf(records[9]))[0].text).toBe(
       '#1 [pending] SPIKE probe A — report your identity\n#2 [pending] SPIKE probe B — report your identity',
     );
   });
 
   it('maps an "Updated ..." tool_result to ✓', () => {
-    expect(toTranscriptLines(records[12])).toEqual([
+    expect(toTranscriptLines(recordOf(records[12]))).toEqual([
       {
         id: 'd44ab353-36d7-4fdf-8bde-705601b087e9#0',
         marker: '✓',
@@ -164,7 +163,7 @@ describe('toTranscriptLines', () => {
         content: [{ type: 'tool_result', content: 'boom', is_error: true }],
       },
     };
-    expect(toTranscriptLines(errored)[0].marker).toBe('✗');
+    expect(toTranscriptLines(recordOf(errored))[0].marker).toBe('✗');
 
     const finding: TranscriptRecord = {
       type: 'user',
@@ -175,7 +174,7 @@ describe('toTranscriptLines', () => {
         content: [{ type: 'tool_result', content: 'Found 3 issues in the auth path' }],
       },
     };
-    expect(toTranscriptLines(finding)[0].marker).toBe('!');
+    expect(toTranscriptLines(recordOf(finding))[0].marker).toBe('!');
   });
 
   it('maps a diffstat tool_result to +', () => {
@@ -188,7 +187,7 @@ describe('toTranscriptLines', () => {
         content: [{ type: 'tool_result', content: '2 files changed, 41 insertions(+), 6 deletions(-)' }],
       },
     };
-    expect(toTranscriptLines(diff)[0].marker).toBe('+');
+    expect(toTranscriptLines(recordOf(diff))[0].marker).toBe('+');
   });
 
   it('maps a delivered idle_notification frame to ○ and a plan request to ▲', () => {
@@ -199,9 +198,9 @@ describe('toTranscriptLines', () => {
       message: { role: 'user', content: frames[2] },
     };
     expect(frames[2].includes('idle_notification')).toBe(true);
-    expect(toTranscriptLines(idle)[0].marker).toBe('○');
-    expect(toTranscriptLines(idle)[0].sender).toBe('probe-charlie');
-    expect(toTranscriptLines(idle)[0].ts).toBe(1787843537951);
+    expect(toTranscriptLines(recordOf(idle))[0].marker).toBe('○');
+    expect(toTranscriptLines(recordOf(idle))[0].sender).toBe('probe-charlie');
+    expect(toTranscriptLines(recordOf(idle))[0].ts).toBe(1787843537951);
 
     const plan: TranscriptRecord = {
       type: 'user',
@@ -213,8 +212,8 @@ describe('toTranscriptLines', () => {
           '<teammate-message teammate_id="probe-alpha" color="blue">\n{"type":"plan_approval_request","requestId":"r1"}\n</teammate-message>',
       },
     };
-    expect(toTranscriptLines(plan)[0].marker).toBe('▲');
-    expect(toTranscriptLines(plan)[0].sender).toBe('probe-alpha');
+    expect(toTranscriptLines(recordOf(plan))[0].marker).toBe('▲');
+    expect(toTranscriptLines(recordOf(plan))[0].sender).toBe('probe-alpha');
   });
 
   // Every real delivery opens with a preamble line and carries several frames,
@@ -231,7 +230,7 @@ describe('toTranscriptLines', () => {
         content: `Another Claude session sent a message:\n${frames[0]}\n\n${frames[1]}\n\nReply when you have read this.`,
       },
     };
-    const lines = toTranscriptLines(rec);
+    const lines = toTranscriptLines(recordOf(rec));
     for (const line of lines) expect(line.text).not.toMatch(/teammate-message/);
     expect(lines.map((l) => [l.marker, l.sender])).toEqual([
       ['❯', undefined],
@@ -254,13 +253,13 @@ describe('toTranscriptLines', () => {
       timestamp: '2026-08-27T15:12:17.951Z',
       message: { role: 'user', content: `Another Claude session sent a message:\n${frames.join('\n\n')}` },
     };
-    const delivered = toTranscriptLines(rec).filter((l) => l.sender !== undefined);
+    const delivered = toTranscriptLines(recordOf(rec)).filter((l) => l.sender !== undefined);
     expect(delivered.map((l) => l.sender)).toEqual([
       'probe-charlie', 'probe-alpha', 'probe-charlie', 'probe-bravo', 'probe-alpha', 'probe-bravo',
     ]);
     // Ids stay unique and ordered within the record, so the expansion path can
     // still address a row by its index.
-    expect(new Set(toTranscriptLines(rec).map((l) => l.id)).size).toBe(toTranscriptLines(rec).length);
+    expect(new Set(toTranscriptLines(recordOf(rec)).map((l) => l.id)).size).toBe(toTranscriptLines(recordOf(rec)).length);
   });
 
   // The other half of the same rule: content that arrives with no envelope is
@@ -272,7 +271,7 @@ describe('toTranscriptLines', () => {
       timestamp: '2026-08-27T15:12:17.951Z',
       message: { role: 'user', content: 'run the capture spike' },
     };
-    expect(toTranscriptLines(rec)).toEqual([
+    expect(toTranscriptLines(recordOf(rec))).toEqual([
       { id: 'e5#0', marker: '❯', text: 'run the capture spike', ts: 1787843537951 },
     ]);
   });
@@ -287,7 +286,7 @@ describe('toTranscriptLines', () => {
       message: { role: 'user', content: `mail:\n${frames[2]}\n\n${frames[3]}` },
     };
     expect(frames[2].includes('idle_notification')).toBe(true);
-    const lines = toTranscriptLines(rec);
+    const lines = toTranscriptLines(recordOf(rec));
     expect(lines[1]).toMatchObject({ marker: '○', sender: 'probe-charlie' });
     expect(lines[2]).toMatchObject({ marker: '✉', sender: 'probe-bravo' });
   });
@@ -316,7 +315,7 @@ describe('toTranscriptLines', () => {
       },
     };
     // Row 0 is the preamble prose; row 1 is the message the teammate sent.
-    const line = toTranscriptLines(rec)[1];
+    const line = toTranscriptLines(recordOf(rec))[1];
     expect(line.sender).toBe('domain');
     const { text } = line;
     expect(text).toContain('\n  export interface Diff {\n');
@@ -335,7 +334,7 @@ describe('toTranscriptLines', () => {
   // Two frames, two senders, no prose between them: the row this used to
   // collapse into named neither teammate.
   it('splits a real two-sender delivery into two attributed rows', () => {
-    const lines = toTranscriptLines(records[22]);
+    const lines = toTranscriptLines(recordOf(records[22]));
     expect(lines).toHaveLength(2);
     expect(lines[0].marker).toBe('✉');
     expect(lines[0].sender).toBe('probe-alpha');
@@ -345,17 +344,17 @@ describe('toTranscriptLines', () => {
   });
 
   it('emits nothing for attachments and empty thinking blocks', () => {
-    expect(toTranscriptLines(records[1])).toEqual([]);
-    expect(toTranscriptLines(records[2])).toEqual([]);
-    expect(toTranscriptLines(records[10])).toEqual([]);
+    expect(toTranscriptLines(recordOf(records[1]))).toEqual([]);
+    expect(toTranscriptLines(recordOf(records[2]))).toEqual([]);
+    expect(toTranscriptLines(recordOf(records[10]))).toEqual([]);
   });
 });
 
 describe('currentToolOf', () => {
   it('returns the tool call rendered the same way as its transcript line', () => {
-    expect(currentToolOf(records[4])).toBe('Bash(sleep 10)');
-    expect(currentToolOf(records[8])).toBe('TaskList');
-    expect(currentToolOf(records[11])).toBe('TaskUpdate(1)');
+    expect(currentToolOf(recordOf(records[4]))).toBe('Bash(sleep 10)');
+    expect(currentToolOf(recordOf(records[8]))).toBe('TaskList');
+    expect(currentToolOf(recordOf(records[11]))).toBe('TaskUpdate(1)');
 
     const huge: TranscriptRecord = {
       type: 'assistant',
@@ -365,14 +364,14 @@ describe('currentToolOf', () => {
         content: [{ type: 'tool_use', name: 'Bash', input: { command: pattern(30_000) } }],
       },
     };
-    expect(currentToolOf(huge)).toBe(toTranscriptLines(huge)[0].text);
-    expect(currentToolOf(huge)!.length).toBeLessThanOrEqual(TRANSCRIPT_TEXT_CAP);
+    expect(currentToolOf(recordOf(huge))).toBe(toTranscriptLines(recordOf(huge))[0].text);
+    expect(currentToolOf(recordOf(huge))!.length).toBeLessThanOrEqual(TRANSCRIPT_TEXT_CAP);
   });
 
   it('returns undefined for records with no tool call', () => {
-    expect(currentToolOf(records[0])).toBeUndefined();
-    expect(currentToolOf(records[3])).toBeUndefined();
-    expect(currentToolOf(records[7])).toBeUndefined();
+    expect(currentToolOf(recordOf(records[0]))).toBeUndefined();
+    expect(currentToolOf(recordOf(records[3]))).toBeUndefined();
+    expect(currentToolOf(recordOf(records[7]))).toBeUndefined();
   });
 });
 
@@ -386,7 +385,7 @@ describe('TRANSCRIPT_TEXT_CAP', () => {
 
   it('caps an oversized tool_result at TRANSCRIPT_TEXT_CAP', () => {
     const source = pattern(30_000);
-    const line = toTranscriptLines(toolResult(source))[0];
+    const line = toTranscriptLines(recordOf(toolResult(source)))[0];
     expect(line.text).toHaveLength(TRANSCRIPT_TEXT_CAP);
     expect(line.text.endsWith('…')).toBe(true);
     expect(line.text.slice(0, 200)).toBe(source.slice(0, 200));
@@ -395,15 +394,15 @@ describe('TRANSCRIPT_TEXT_CAP', () => {
   it('leaves a line at or under the cap byte-identical', () => {
     const exact = pattern(TRANSCRIPT_TEXT_CAP);
     const short = pattern(100);
-    expect(toTranscriptLines(toolResult(exact))[0].text).toBe(exact);
-    expect(toTranscriptLines(toolResult(short))[0].text).toBe(short);
-    expect(toTranscriptLines(toolResult(exact))[0].text.endsWith('…')).toBe(false);
-    expect(toTranscriptLines(toolResult(short))[0].text.endsWith('…')).toBe(false);
+    expect(toTranscriptLines(recordOf(toolResult(exact)))[0].text).toBe(exact);
+    expect(toTranscriptLines(recordOf(toolResult(short)))[0].text).toBe(short);
+    expect(toTranscriptLines(recordOf(toolResult(exact)))[0].text.endsWith('…')).toBe(false);
+    expect(toTranscriptLines(recordOf(toolResult(short)))[0].text.endsWith('…')).toBe(false);
   });
 
   it('never truncates in the middle of a surrogate pair', () => {
     // the emoji straddles the cut: its high surrogate lands on the last kept index
-    const text = toTranscriptLines(toolResult(`${pattern(998)}😀${pattern(200)}`))[0].text;
+    const text = toTranscriptLines(recordOf(toolResult(`${pattern(998)}😀${pattern(200)}`)))[0].text;
     expect(text.length).toBeLessThanOrEqual(TRANSCRIPT_TEXT_CAP);
     expect(text).not.toMatch(/[\uD800-\uDBFF]/);
     // JSON.stringify escapes a lone surrogate rather than dropping it, and the
@@ -414,7 +413,7 @@ describe('TRANSCRIPT_TEXT_CAP', () => {
 
   it('keeps a surrogate pair that fits under the cap', () => {
     const source = `😀${pattern(10)}`;
-    expect(toTranscriptLines(toolResult(source))[0].text).toBe(source);
+    expect(toTranscriptLines(recordOf(toolResult(source)))[0].text).toBe(source);
   });
 });
 
@@ -426,7 +425,7 @@ describe('structure worth expanding', () => {
     message: { role: 'assistant', content: blocks },
   });
   const bash = (command: string) => assistant([{ type: 'tool_use', name: 'Bash', input: { command } }]);
-  const shown = (rec: TranscriptRecord) => toTranscriptLines(rec)[0].text;
+  const shown = (rec: TranscriptRecord) => toTranscriptLines(recordOf(rec))[0].text;
 
   it('keeps the line breaks of a multi-line message, so a view can expand it', () => {
     const body = '## Result\n\n| what | n |\n| --- | --- |\n| tests | 571 |\n\nAll green.';
@@ -492,7 +491,7 @@ describe('diff', () => {
     timestamp: '2026-08-27T15:09:55.618Z',
     message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Write', input }] },
   });
-  const diffOf = (rec: TranscriptRecord, agent?: string) => toTranscriptLines(rec, agent)[0].diff;
+  const diffOf = (rec: TranscriptRecord, agent?: string) => toTranscriptLines(recordOf(rec), agent)[0].diff;
 
   it('builds a hunk from old_string/new_string with correct line numbers on both sides', () => {
     const diff = diffOf(
@@ -553,7 +552,7 @@ describe('diff', () => {
       timestamp: '2026-08-27T15:09:55.618Z',
       message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] },
     };
-    expect(toTranscriptLines(rec)[0].diff).toBeUndefined();
+    expect(toTranscriptLines(recordOf(rec))[0].diff).toBeUndefined();
   });
 
   it('never fabricates a commit — the input carries no sha to report', () => {
@@ -657,8 +656,8 @@ describe('isPromptTurn', () => {
 
   for (const rec of cases) {
     it(`agrees with the ❯ derivation for ${rec.uuid}`, () => {
-      const drawsPrompt = toTranscriptLines(rec, 'lead').some((l) => l.marker === '\u276f');
-      expect(isPromptTurn(rec)).toBe(drawsPrompt);
+      const drawsPrompt = toTranscriptLines(recordOf(rec), 'lead').some((l) => l.marker === '\u276f');
+      expect(isPromptTurn(recordOf(rec))).toBe(drawsPrompt);
     });
   }
 });
@@ -690,7 +689,7 @@ describe('AskUserQuestion results', () => {
         answers: { 'Where should the choice live?': 'URL', 'Which boards get it?': 'Kanban, List' },
       },
     };
-    expect(toTranscriptLines(rec)).toEqual([
+    expect(toTranscriptLines(recordOf(rec))).toEqual([
       {
         id: 'q1#0',
         marker: '⎿',
@@ -713,7 +712,7 @@ describe('AskUserQuestion results', () => {
       message: { role: 'user', content: [{ type: 'tool_result', content: DECLINE_MESSAGE, is_error: true }] },
       toolUseResult: `Error: ${DECLINE_MESSAGE}`,
     };
-    expect(toTranscriptLines(rec)).toEqual([
+    expect(toTranscriptLines(recordOf(rec))).toEqual([
       { id: 'd1#0', marker: '⎿', text: 'User declined to answer · wants to chat', ts: Date.parse(ts) },
     ]);
   });
@@ -729,7 +728,7 @@ describe('AskUserQuestion results', () => {
       },
       toolUseResult: 'User rejected tool use',
     };
-    const [line] = toTranscriptLines(rec);
+    const [line] = toTranscriptLines(recordOf(rec));
     expect(line.marker).toBe('✗');
     expect(line).not.toHaveProperty('answers');
   });
@@ -748,8 +747,8 @@ describe('toolErrorsOf', () => {
           { type: 'tool_result', content: DECLINE_MESSAGE, is_error: true },
         ],
       },
-    } as unknown as Parameters<typeof toolErrorsOf>[0];
-    expect(toolErrorsOf(rec)).toEqual(['grep: no match exit 1']);
-    expect(toolErrorsOf({ type: 'assistant', uuid: 'a1' } as unknown as Parameters<typeof toolErrorsOf>[0])).toEqual([]);
+    } as unknown as TranscriptRecord;
+    expect(toolErrorsOf(recordOf(rec))).toEqual(['grep: no match exit 1']);
+    expect(toolErrorsOf(recordOf({ type: 'assistant', uuid: 'a1' } as unknown as TranscriptRecord))).toEqual([]);
   });
 });

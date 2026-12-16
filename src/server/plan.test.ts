@@ -44,7 +44,9 @@ function toolCall(agent: string, name: string, filePath: string, seq: number): S
           uuid: `rec-${seq}`,
           message: {
             role: 'assistant',
-            content: [{ type: 'tool_use', id: `toolu_${seq}`, name, input: { file_path: filePath } }],
+            content: [
+              { type: 'tool_use', id: `toolu_${seq}`, name, input: { file_path: filePath, old_string: '', new_string: '', content: '' } },
+            ],
           },
         },
       ],

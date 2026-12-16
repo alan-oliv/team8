@@ -10,7 +10,9 @@ import {
 } from './project';
 import { TRANSCRIPT_RECORDS_PER_AGENT, type StoredEvent, type EventKind } from './store';
 import type { TeamConfig, Sidecar } from '../shared/roster';
-import { parseLine, TRANSCRIPT_TEXT_CAP, type TranscriptRecord } from '../shared/transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../shared/providers/claude';
+import type { SessionRecord } from '../shared/record';
+import { TRANSCRIPT_TEXT_CAP } from '../shared/transcript';
 import { contextOccupancy, dedupeUsage, totalCost, tokensOf, usageRecordsOf } from '../shared/usage';
 import { splitTok, type TokenSplit } from '../shared/cost';
 import type { InboxEntry } from '../shared/mailbox';
@@ -24,11 +26,11 @@ vi.mock('../shared/transcript', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../shared/transcript')>();
   return {
     ...actual,
-    toTranscriptLines: (rec: TranscriptRecord, agent?: string) => {
+    toTranscriptLines: (rec: SessionRecord, agent?: string) => {
       derivations.lines++;
       return actual.toTranscriptLines(rec, agent);
     },
-    currentToolOf: (rec: TranscriptRecord) => {
+    currentToolOf: (rec: SessionRecord) => {
       derivations.tools++;
       return actual.currentToolOf(rec);
     },
@@ -155,7 +157,7 @@ describe('project', () => {
   it('prefers substatus tokenCount and falls back to transcript occupancy', () => {
     expect(byName['probe-charlie'].contextTokens).toBe(23639);
     expect(byName['probe-alpha'].contextTokens).toBe(
-      contextOccupancy(recordsOf('transcript-agent-aprobe-alpha-84fd551b27de6433.jsonl')),
+      contextOccupancy(recordsOf('transcript-agent-aprobe-alpha-84fd551b27de6433.jsonl').map(recordOf)),
     );
   });
 
@@ -954,7 +956,7 @@ describe('bounded transcript history', () => {
       [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } }],
       false,
     );
-    const truth = splitTok(dedupeUsage(usageRecordsOf(records)));
+    const truth = splitTok(dedupeUsage(usageRecordsOf(records.map(recordOf))));
     expect(state.agents[0].tokenSplit).toEqual(truth);
   });
 
@@ -1043,7 +1045,7 @@ describe('bounded transcript history', () => {
     const stale = project(bounded, false);
     expect(stale.totalCostUsd).toBeLessThan(truth.totalCostUsd);
 
-    const usage = dedupeUsage(usageRecordsOf(records));
+    const usage = dedupeUsage(usageRecordsOf(records.map(recordOf)));
     bounded.push({
       seq: 3,
       ts: 0,
@@ -1078,7 +1080,7 @@ describe('bounded transcript history', () => {
 
     const bounded: StoredEvent[] = [roster];
     for (const [agent, records] of perAgent) {
-      const usage = dedupeUsage(usageRecordsOf(records));
+      const usage = dedupeUsage(usageRecordsOf(records.map(recordOf)));
       const totals = { costUsd: totalCost(usage), tokens: tokensOf(usage) };
       const kept = records.slice(-TRANSCRIPT_RECORDS_PER_AGENT);
       for (let i = 0; i < kept.length; i += 200) {

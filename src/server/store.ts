@@ -19,7 +19,7 @@ import {
   usageRecordsOf,
 } from '../shared/usage';
 import { splitTok, type TokenSplit } from '../shared/cost';
-import type { TranscriptRecord } from '../shared/transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from '../shared/providers/claude';
 import { dispatchIdsOf, resultIdsOf } from '../shared/subagents';
 import { planWriteOf } from './plan';
 
@@ -272,7 +272,7 @@ function usageFrom(rows: StoredEvent[]): Snapshot {
   // whole store down rather than one publish. parseLine keeps such rows out,
   // but the log is a text file an operator can hand-edit.
   for (const e of rows) for (const r of recordsOf(e.payload)) if (r != null) recs.push(r);
-  const usage = dedupeUsage(usageRecordsOf(recs));
+  const usage = dedupeUsage(usageRecordsOf(recs.map(recordOf)));
   return { costUsd: totalCost(usage), tokens: tokensOf(usage), split: splitTok(usage) };
 }
 
@@ -364,12 +364,12 @@ function transcriptDrops(events: StoredEvent[]): {
   const dispatches = new Set<string>();
   for (const e of events) {
     if (e.kind !== 'transcript') continue;
-    for (const rec of recordsOf(e.payload)) for (const id of dispatchIdsOf(rec)) dispatches.add(id);
+    for (const rec of recordsOf(e.payload)) for (const id of dispatchIdsOf(recordOf(rec))) dispatches.add(id);
   }
   const isAnchor = (rec: TranscriptRecord) =>
-    planWriteOf(rec) !== undefined ||
-    dispatchIdsOf(rec).length > 0 ||
-    resultIdsOf(rec).some((id) => dispatches.has(id));
+    planWriteOf(recordOf(rec)) !== undefined ||
+    dispatchIdsOf(recordOf(rec)).length > 0 ||
+    resultIdsOf(recordOf(rec)).some((id) => dispatches.has(id));
 
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];

@@ -3,8 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { WorkflowAgent, WorkflowRun, WorkflowUsage as WorkflowUsageFigures } from '../../shared/domain';
 import { addSplits, usdCost, type TokenSplit } from '../../shared/cost';
-import type { TranscriptRecord } from '../../shared/transcript';
-import type { ClaudeUsage } from '../../shared/providers/claude';
+import { recordOf, type ClaudeLine as TranscriptRecord, type ClaudeUsage } from '../../shared/providers/claude';
 import { totalCost, usageRecordsOf } from '../../shared/usage';
 import {
   attachWorkflowUsage,
@@ -501,12 +500,12 @@ describe('the measured-spend figure (decision 31)', () => {
       turn('m2', { input_tokens: 3_000, output_tokens: 2_000, cache_read_input_tokens: 40_000 }),
     ];
     const fold = emptyWorkflowUsageFold();
-    foldWorkflowAgentRecords(fold, 'a1111111111111111', records);
+    foldWorkflowAgentRecords(fold, 'a1111111111111111', records.map(recordOf));
     const { usage, agents } = attachWorkflowUsage(
       [agent({ agentId: 'a1111111111111111', phaseIndex: 1, model: 'claude-haiku-5-5' })],
       workflowUsageOf('wf_c6178afd-453', fold),
     );
-    expect(runCost(run({ agents, usage })).usd).toBeCloseTo(totalCost(usageRecordsOf(records)), 10);
+    expect(runCost(run({ agents, usage })).usd).toBeCloseTo(totalCost(usageRecordsOf(records.map(recordOf))), 10);
   });
 
   it('shows the measured tokens with cache reads included, beside their split', () => {

@@ -1,5 +1,5 @@
 import type { Subagent, SubagentState, SubagentTree } from './domain';
-import type { TranscriptRecord } from './transcript';
+import type { SessionRecord } from './record';
 import { contextOccupancy, tokensOf, totalCost, usageRecordsOf, type UsageRecord } from './usage';
 import { splitTok, type TokenSplit } from './cost';
 
@@ -7,12 +7,12 @@ import { splitTok, type TokenSplit } from './cost';
  * The read model behind `TeamState.subagents`, built from the only two files a
  * subagent leaves behind:
  *
- *   the PARENT's transcript   the `Task`/`Agent` tool_use, its tool_result, and
- *                             the `<task-notification>` that closes a background
- *                             launch — the spine, and all a subagent whose
- *                             sidecar never landed will ever have
+ *   the PARENT's transcript   the dispatching call, its result, and the notice
+ *                             that closes a background launch — the spine, and
+ *                             all a subagent whose sidecar never landed will
+ *                             ever have
  *   its OWN transcript        `<session>/subagents/agent-<agentId>.jsonl`, every
- *                             record `isSidechain` — what it spent, what it
+ *                             record a sidechain — what it spent, what it
  *                             called, what it last said
  *
  * plus `agent-<agentId>.meta.json`, whose `toolUseId` is the join between them.
@@ -25,33 +25,21 @@ import { splitTok, type TokenSplit } from './cost';
 /** How much of a returned result travels. Long enough to read, short enough that a fan-out of twenty still fits one frame. */
 export const SUBAGENT_SUMMARY_CAP = 400;
 
-/** The two names this runtime has given the subagent-dispatch tool. */
-const SUBAGENT_TOOLS = new Set(['Task', 'Agent']);
-
-type Block = { type?: string; id?: string; name?: string; tool_use_id?: string };
-function blocksOf(rec: TranscriptRecord): Block[] {
-  const content = rec.message?.content;
-  return Array.isArray(content) ? (content.filter((b) => b && typeof b === 'object') as Block[]) : [];
-}
-
-/** The ids of the `Task`/`Agent` calls an assistant record makes. */
-export function dispatchIdsOf(rec: TranscriptRecord): string[] {
-  if (rec.type !== 'assistant') return [];
-  return blocksOf(rec).flatMap((b) =>
-    b.type === 'tool_use' && SUBAGENT_TOOLS.has(b.name ?? '') && typeof b.id === 'string' ? [b.id] : [],
-  );
+/** The ids of the dispatching calls an assistant record makes. */
+export function dispatchIdsOf(rec: SessionRecord): string[] {
+  if (rec.role !== 'assistant') return [];
+  return rec.parts.flatMap((p) => (p.kind === 'toolCall' && p.dispatch && p.callId ? [p.callId] : []));
 }
 
 /** The ids of the calls a user record's tool results answer. */
-export function resultIdsOf(rec: TranscriptRecord): string[] {
-  if (rec.type !== 'user') return [];
-  return blocksOf(rec).flatMap((b) =>
-    b.type === 'tool_result' && typeof b.tool_use_id === 'string' ? [b.tool_use_id] : [],
-  );
+export function resultIdsOf(rec: SessionRecord): string[] {
+  if (rec.role !== 'user') return [];
+  return rec.parts.flatMap((p) => (p.kind === 'toolResult' && p.callId ? [p.callId] : []));
 }
 
+
 /**
- * One `Task`/`Agent` call as its PARENT recorded it. Everything here is
+ * One dispatching call as its PARENT recorded it. Everything here is
  * readable from the parent alone, which is what makes it the spine of the tree
  * rather than one more optional source.
  */
@@ -64,7 +52,7 @@ export interface SubagentSpawn {
   description?: string;
   agentType?: string;
   model?: string;
-  /** Reported by a background launch's own tool_result, which is not a return. */
+  /** Reported by a background launch's own result, which is not a return. */
   agentId?: string;
   returnedAt?: number;
   returnedSummary?: string;
@@ -149,7 +137,7 @@ export type SpawnEvent =
   | { kind: 'dispatch'; spawn: SubagentSpawn }
   /**
    * The dispatch turned out not to be a subagent at all. One `Agent` call can
-   * spawn a TEAMMATE or launch a WORKFLOW RUN, and only its tool_result says
+   * spawn a TEAMMATE or launch a WORKFLOW RUN, and only its result says
    * which — so a dispatch is provisional until the answer comes back.
    */
   | { kind: 'retract'; toolUseId: string }
@@ -160,12 +148,12 @@ export type SpawnEvent =
       agentId?: string;
       returnedAt?: number;
       /**
-       * The raw tool_result body, flattened only once it is known to belong to
-       * a dispatch — every Bash result in the transcript reaches this branch,
-       * and building a string for each of them is the one cost that would
-       * matter at four publishes a second.
+       * The result's text as written, flattened only once it is known to
+       * belong to a dispatch — every Bash result in the transcript reaches this
+       * branch, and flattening each of them is the one cost that would matter
+       * at four publishes a second.
        */
-      content?: unknown;
+      content?: string;
       returnedSummary?: string;
       failed?: boolean;
     };
@@ -195,142 +183,61 @@ function flatten(content: unknown): string {
   return '';
 }
 
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value !== '' ? value : undefined;
-}
-
-const NOTIFICATION = /<task-notification>([\s\S]*?)<\/task-notification>/;
-const NOTIFIED_TOOL_USE = /<tool-use-id>([\s\S]*?)<\/tool-use-id>/g;
-/**
- * The other id a notification may name its subject by. Almost every
- * notification carries both, but the sweep a RESUMED session emits for agents
- * it inherited — `status: stopped`, no completion record on disk — carries only
- * these, and several at once. Measured on this machine: 166 of 170
- * notifications carry `<tool-use-id>`, and the 4 that do not are that sweep.
- */
-const NOTIFIED_TASK_ID = /<task-id>([\s\S]*?)<\/task-id>/g;
-const NOTIFIED_STATUS = /<status>([\s\S]*?)<\/status>/;
-const NOTIFIED_SUMMARY = /<summary>([\s\S]*?)<\/summary>/;
-
-/**
- * The completion of a BACKGROUND launch. Its tool_result answered at dispatch
- * time and said nothing about the outcome, so this frame is the only record on
- * either side that says a background subagent came back.
- *
- * It arrives in two forms — as an ordinary user turn once delivered, and as a
- * `type: 'attachment'` record with no `message` at all while it is still queued
- * — and both are ordinary on a real machine, so both are read.
- */
-function notificationsOf(rec: TranscriptRecord): SpawnEvent[] {
-  const content = rec.message?.content;
-  const text = typeof content === 'string' ? content : rec.attachment?.prompt;
-  if (typeof text !== 'string' || !text.includes('<task-notification>')) return [];
-  const body = NOTIFICATION.exec(text)?.[1];
-  if (!body) return [];
-  const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-  if (Number.isNaN(ts)) return [];
-  const status = NOTIFIED_STATUS.exec(body)?.[1]?.trim();
-  const summary = str(NOTIFIED_SUMMARY.exec(body)?.[1]?.trim());
-
-  // ONE event per id, not just the first: the resumed-session sweep names four
-  // agents in a single notification, and reading only the head left the other
-  // three `running` — with lifelines that ran to `now` for as long as the
-  // console stayed open, which on a week-old session is a week-long bar.
-  const toolUseIds = [...body.matchAll(NOTIFIED_TOOL_USE)].map((m) => str(m[1]?.trim())).filter(Boolean);
-  const taskIds = [...body.matchAll(NOTIFIED_TASK_ID)].map((m) => str(m[1]?.trim())).filter(Boolean);
-  // The tool-use id is the primary key, so it wins when both are present; the
-  // agent id is the fallback the sweep leaves us, resolved in applySpawnEvents.
-  const named: { toolUseId: string; agentId?: string }[] = toolUseIds.length
-    ? toolUseIds.map((id) => ({ toolUseId: id as string }))
-    : taskIds.map((id) => ({ toolUseId: '', agentId: id as string }));
-
-  return named.map(({ toolUseId, agentId }) => ({
-    kind: 'update' as const,
-    toolUseId,
-    ...(agentId ? { agentId } : {}),
-    returnedAt: ts,
-    ...(summary ? { returnedSummary: cap(summary) } : {}),
-    // `completed` is the ordinary outcome; `stopped`, `killed` and `failed` are
-    // the runtime saying it did not, so they are reported rather than smoothed.
-    ...(status !== undefined && status !== 'completed' ? { failed: true } : {}),
-  }));
-}
-
 /**
  * What one record says about subagent dispatches. Empty for the overwhelming
  * majority of records, which is what makes it cheap enough to run over every
  * record of every publish.
  */
-export function spawnEventsOf(rec: TranscriptRecord): SpawnEvent[] {
+export function spawnEventsOf(rec: SessionRecord): SpawnEvent[] {
   const events: SpawnEvent[] = [];
-  events.push(...notificationsOf(rec));
+  if (rec.ts === undefined) return events;
+  const ts = rec.ts;
 
-  const content = rec.message?.content;
-  if (!Array.isArray(content)) return events;
-  const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-  if (Number.isNaN(ts)) return events;
+  for (const notice of rec.notices ?? []) {
+    events.push({
+      kind: 'update',
+      // Empty when the notice names its subagent by agent id instead; resolved in applySpawnEvents.
+      toolUseId: notice.callId ?? '',
+      ...(notice.agentId ? { agentId: notice.agentId } : {}),
+      returnedAt: ts,
+      ...(notice.summary ? { returnedSummary: cap(notice.summary) } : {}),
+      ...(notice.failed ? { failed: true } : {}),
+    });
+  }
 
-  // `toolUseResult` hangs off the RECORD, not the block. A record carries one
-  // tool_result in every corpus seen, so reading it per block is safe.
-  const raw = rec.toolUseResult;
-  const result = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
-
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const b = block as {
-      type?: string;
-      id?: string;
-      name?: string;
-      input?: unknown;
-      tool_use_id?: string;
-      content?: unknown;
-      is_error?: boolean;
-    };
-    if (rec.type === 'assistant' && b.type === 'tool_use' && SUBAGENT_TOOLS.has(b.name ?? '')) {
-      if (typeof b.id !== 'string' || !rec.uuid) continue;
-      const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>;
-      const spawn: SubagentSpawn = { toolUseId: b.id, siblingGroup: rec.uuid, queuedAt: ts };
-      const name = str(input.name);
-      const description = str(input.description);
-      const agentType = str(input.subagent_type);
-      const model = str(input.model);
-      if (name) spawn.name = name;
-      if (description) spawn.description = description;
-      if (agentType) spawn.agentType = agentType;
-      if (model) spawn.model = model;
-      events.push({ kind: 'dispatch', spawn });
-    } else if (rec.type === 'user' && b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-      // The same `Agent` tool spawns teammates and launches workflow runs, and
-      // the call site looks identical — only the answer distinguishes them. A
-      // teammate has a roster row of its own and a run has its own console
+  for (const part of rec.parts) {
+    if (rec.role === 'assistant' && part.kind === 'toolCall' && part.dispatch) {
+      if (!part.callId || !rec.id) continue;
+      events.push({
+        kind: 'dispatch',
+        spawn: { toolUseId: part.callId, siblingGroup: rec.id, queuedAt: ts, ...part.dispatch },
+      });
+    } else if (rec.role === 'user' && part.kind === 'toolResult' && part.callId) {
+      // A teammate has a roster row of its own and a run has its own console
       // mode, so either one left in this tree would be a second, wrong copy.
-      if (
-        result?.status === 'teammate_spawned' ||
-        typeof result?.teammate_id === 'string' ||
-        typeof result?.runId === 'string'
-      ) {
-        events.push({ kind: 'retract', toolUseId: b.tool_use_id });
+      if (part.spawn?.notSubagent) {
+        events.push({ kind: 'retract', toolUseId: part.callId });
         continue;
       }
-      const agentId = str(result?.agentId);
-      // A background launch answers the instant it is dispatched. Treating that
-      // as a return would report every backgrounded agent as finished before it
-      // had read its own prompt.
-      const launched = result?.status === 'async_launched' || result?.isAsync === true;
+      const agentId = part.spawn?.agentId;
       events.push({
         kind: 'update',
-        toolUseId: b.tool_use_id,
+        toolUseId: part.callId,
         ...(agentId ? { agentId } : {}),
-        ...(launched ? {} : { returnedAt: ts, content: b.content, failed: b.is_error === true }),
+        // '""' is what the adapter writes for a result with no content, which has never had a summary.
+        ...(part.spawn?.launched
+          ? {}
+          : { returnedAt: ts, content: part.text === '""' ? '' : part.text, failed: part.error === true }),
       });
     }
   }
   return events;
 }
 
+
 /**
  * Applies what a record said. An update for a dispatch we do not hold is
- * DROPPED rather than promoted to a spawn of its own: without the tool_use
+ * DROPPED rather than promoted to a spawn of its own: without the call
  * there is no queue time and no sibling group, and a row with neither is not a
  * dispatch the tree can place.
  */
@@ -372,16 +279,16 @@ export function applySpawnEvents(fold: SubagentFold, events: readonly SpawnEvent
 }
 
 /** Every dispatch one transcript made, in order, with whatever closed it. */
-export function spawnsOf(records: readonly TranscriptRecord[]): SubagentSpawn[] {
+export function spawnsOf(records: readonly SessionRecord[]): SubagentSpawn[] {
   const fold = emptySubagentFold();
   for (const rec of records) applySpawnEvents(fold, spawnEventsOf(rec));
   return fold.spawns;
 }
 
 /** A record that moves the context figure — see `contextOccupancy`. */
-function bearsContext(rec: TranscriptRecord): boolean {
-  if (rec.type === 'system') return rec.subtype === 'compact_boundary';
-  return rec.type === 'assistant' && rec.isApiErrorMessage !== true && rec.message?.usage != null;
+function bearsContext(rec: SessionRecord): boolean {
+  if (rec.compaction !== undefined) return true;
+  return rec.role === 'assistant' && !rec.flags?.apiError && rec.call != null;
 }
 
 /**
@@ -389,24 +296,20 @@ function bearsContext(rec: TranscriptRecord): boolean {
  * construction: every field is a min, a max, a running total or a last-wins,
  * so reading a file in one go and reading it a record at a time agree.
  */
-export function foldSubagentRecords(fold: SubagentFold, records: readonly TranscriptRecord[]): void {
+export function foldSubagentRecords(fold: SubagentFold, records: readonly SessionRecord[]): void {
   let moved = false;
   for (const rec of records) {
     fold.records++;
-    const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-    if (!Number.isNaN(ts)) {
-      if (fold.startedAt === undefined || ts < fold.startedAt) fold.startedAt = ts;
-      if (fold.lastAt === undefined || ts > fold.lastAt) fold.lastAt = ts;
+    if (rec.ts !== undefined) {
+      if (fold.startedAt === undefined || rec.ts < fold.startedAt) fold.startedAt = rec.ts;
+      if (fold.lastAt === undefined || rec.ts > fold.lastAt) fold.lastAt = rec.ts;
     }
-    const content = rec.message?.content;
-    if (rec.type === 'assistant' && Array.isArray(content)) {
-      for (const block of content) {
-        if (!block || typeof block !== 'object') continue;
-        const b = block as { type?: string; text?: string };
-        if (b.type === 'tool_use') fold.toolCalls++;
-        else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+    if (rec.role === 'assistant') {
+      for (const part of rec.parts) {
+        if (part.kind === 'toolCall') fold.toolCalls++;
+        else if (part.kind === 'text' && part.text.trim()) {
           // Last one wins: the final thing a subagent says is its report.
-          fold.summary = cap(b.text.replace(/\s+/g, ' ').trim());
+          fold.summary = cap(part.text.replace(/\s+/g, ' ').trim());
         }
       }
     }
@@ -414,14 +317,14 @@ export function foldSubagentRecords(fold: SubagentFold, records: readonly Transc
     applySpawnEvents(fold, spawnEventsOf(rec));
   }
 
-  for (const u of usageRecordsOf(records as TranscriptRecord[])) {
+  for (const u of usageRecordsOf(records)) {
     const best = fold.usage.get(u.messageId);
     if (!best || u.tokens.output > best.tokens.output) fold.usage.set(u.messageId, u);
   }
   // Only when this chunk actually holds the newest context-bearing record —
   // `contextOccupancy` of a chunk that holds none is 0, which would erase a
   // figure the file already established.
-  if (moved) fold.contextTokens = contextOccupancy(records as TranscriptRecord[]);
+  if (moved) fold.contextTokens = contextOccupancy(records);
 }
 
 /** What a subagent's own transcript and sidecar add to the call that made it. */

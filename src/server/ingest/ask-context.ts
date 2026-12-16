@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs';
-import { parseLine, type TranscriptRecord } from '../../shared/transcript';
+import { parseLine, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
 
 // The call was just written, so it sits in the last few records; a big tool
 // result before it is the only thing that could push it further back.

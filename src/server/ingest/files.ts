@@ -12,7 +12,7 @@ import {
   type SubagentFold,
 } from '../../shared/subagents';
 import { createWorkflowUsageIngest, workflowAgentClaimOf } from './workflow-agents';
-import { parseLine, type TranscriptRecord } from '../../shared/transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
 import { tokensOf, totalCost, usageRecordsOf, type UsageRecord } from '../../shared/usage';
 import { splitTok } from '../../shared/cost';
 import type { TeamConfig, Sidecar } from '../../shared/roster';
@@ -532,7 +532,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   // teammate's buffer, and the store bounds records per agent.
   const noteUsage = (file: string, agent: string, records: TranscriptRecord[]) => {
     const ledger = usageLedger.get(file) ?? new Map<string, UsageRecord>();
-    for (const u of usageRecordsOf(records)) {
+    for (const u of usageRecordsOf(records.map(recordOf))) {
       const best = ledger.get(u.messageId);
       if (!best || u.tokens.output > best.tokens.output) ledger.set(u.messageId, u);
     }
@@ -686,7 +686,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       fold = emptySubagentFold();
       subagentFolds.set(transcript, fold);
     }
-    if (records.length > 0) foldSubagentRecords(fold, records);
+    if (records.length > 0) foldSubagentRecords(fold, records.map(recordOf));
     const payload: SubagentPayload = {
       toolUseId: known.toolUseId,
       agentId: known.agentId,

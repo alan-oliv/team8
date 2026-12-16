@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Store } from '../store';
-import { parseLine, type TranscriptRecord } from '../../shared/transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
 import {
   emptyWorkflowUsageFold,
   workflowAgentIdOf,
@@ -121,7 +121,7 @@ export function createWorkflowUsageIngest(
       // zero says nothing about its siblings', and clearing the run would drop
       // every other agent's turns on any re-read.
       if (fromStart) held.fold.agents.delete(claim.agentId);
-      foldWorkflowAgentRecords(held.fold, claim.agentId, records);
+      foldWorkflowAgentRecords(held.fold, claim.agentId, records.map(recordOf));
       publish(claim.runId);
       return true;
     },

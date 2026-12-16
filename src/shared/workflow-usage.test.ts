@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WORKFLOW_BURN_SAMPLES, type WorkflowAgent } from './domain';
-import type { TranscriptRecord } from './transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from './providers/claude';
 import {
   attachWorkflowUsage,
   emptyWorkflowUsageFold,
@@ -21,7 +21,7 @@ function folded(only?: string[]) {
   const fold = emptyWorkflowUsageFold();
   for (const [agentId, records] of Object.entries(fixture.agents)) {
     if (only && !only.includes(agentId)) continue;
-    foldWorkflowAgentRecords(fold, agentId, records);
+    foldWorkflowAgentRecords(fold, agentId, records.map(recordOf));
   }
   return workflowUsageOf(RUN, fold);
 }
@@ -45,8 +45,8 @@ function haikuFold() {
     },
   });
   const fold = emptyWorkflowUsageFold();
-  foldWorkflowAgentRecords(fold, 'a1111111111111111', [turn('m1', 150_000)]);
-  foldWorkflowAgentRecords(fold, 'a2222222222222222', [turn('m2', 20_000)]);
+  foldWorkflowAgentRecords(fold, 'a1111111111111111', [recordOf(turn('m1', 150_000))]);
+  foldWorkflowAgentRecords(fold, 'a2222222222222222', [recordOf(turn('m2', 20_000))]);
   return fold;
 }
 
@@ -93,7 +93,7 @@ describe('folding one agent', () => {
   it('reads a file whole the same way as one record at a time', () => {
     const chunked = emptyWorkflowUsageFold();
     for (const [agentId, records] of Object.entries(fixture.agents)) {
-      for (const rec of records) foldWorkflowAgentRecords(chunked, agentId, [rec]);
+      for (const rec of records) foldWorkflowAgentRecords(chunked, agentId, [recordOf(rec)]);
     }
     expect(workflowUsageOf(RUN, chunked)).toEqual(folded());
   });
@@ -103,7 +103,7 @@ describe('folding one agent', () => {
     for (const pass of [0, 1]) {
       void pass;
       for (const [agentId, records] of Object.entries(fixture.agents)) {
-        foldWorkflowAgentRecords(twice, agentId, records);
+        foldWorkflowAgentRecords(twice, agentId, records.map(recordOf));
       }
     }
     expect(workflowUsageOf(RUN, twice).split).toEqual(folded().split);
@@ -130,7 +130,7 @@ describe('folding one agent', () => {
       },
       { type: 'user', uuid: 'c', timestamp: '2026-08-30T03:00:02.000Z' },
     ];
-    foldWorkflowAgentRecords(fold, 'a1111111111111111', records);
+    foldWorkflowAgentRecords(fold, 'a1111111111111111', records.map(recordOf));
     expect(workflowUsageOf(RUN, fold).split).toEqual({
       in: 0,
       out: 0,
@@ -172,7 +172,7 @@ describe('the run rollup', () => {
     const fold = emptyWorkflowUsageFold();
     foldWorkflowAgentRecords(fold, 'a1111111111111111', [
       { type: 'user', uuid: 'u', timestamp: '2026-08-30T03:00:00.000Z' },
-    ]);
+    ].map(recordOf));
     expect(workflowUsageOf(RUN, fold).agents).toEqual([]);
   });
 
@@ -210,7 +210,7 @@ describe('the burn series', () => {
         message: { id: `m${i}`, model: 'claude-opus-5', usage: { input_tokens: 1, output_tokens: 1 } },
       });
     }
-    foldWorkflowAgentRecords(fold, 'a1111111111111111', records);
+    foldWorkflowAgentRecords(fold, 'a1111111111111111', records.map(recordOf));
     const { burn } = workflowUsageOf(RUN, fold);
     expect(burn.cumulative.length).toBeLessThanOrEqual(WORKFLOW_BURN_SAMPLES);
     expect(burn.cumulative.at(-1)).toBe(960);
@@ -231,7 +231,7 @@ describe('the burn series', () => {
         timestamp: '2026-08-30T03:00:00.000Z',
         message: { id: 'm2', usage: { input_tokens: 5, output_tokens: 5 } },
       },
-    ]);
+    ].map(recordOf));
     const { burn } = workflowUsageOf(RUN, fold);
     expect(burn.cumulative).toEqual([20]);
     expect(burn.stepMs).toBeGreaterThan(0);

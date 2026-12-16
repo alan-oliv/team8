@@ -1,22 +1,7 @@
 import type { Diff, DiffHunk, DiffLine, DiffSign, Marker, TranscriptLine } from './domain';
 import { DIFF_LINES_CAP, DIFF_LINE_TEXT_CAP } from './domain';
 import { splitTeammateDelivery } from './mailbox';
-import type { ClaudeUsage } from './providers/claude';
-
-export interface TranscriptRecord {           // one parsed JSONL line, loosely typed
-  type?: string; uuid?: string; timestamp?: string; isSidechain?: boolean;
-  isApiErrorMessage?: boolean; agentId?: string; subtype?: string;
-  compactMetadata?: { postTokens?: number };
-  message?: { id?: string; model?: string; role?: string; usage?: ClaudeUsage; content?: unknown };
-  toolUseResult?: unknown;
-  /**
-   * A turn the harness queued rather than delivered — `type: 'attachment'`, no
-   * `message` at all. A background subagent's completion arrives this way as
-   * often as it arrives as an ordinary user turn, so both forms have to be read
-   * to see one finish. See subagents.ts.
-   */
-  attachment?: { type?: string; prompt?: string };
-}
+import type { FileEdit, SessionRecord } from './record';
 
 /**
  * Hard cap on the length of a projected `TranscriptLine.text` (and of the
@@ -28,11 +13,6 @@ export interface TranscriptRecord {           // one parsed JSONL line, loosely 
  * so raising this brings the text back.
  */
 export const TRANSCRIPT_TEXT_CAP = 1000;
-
-const TOOL_INPUT_KEYS = [
-  'command', 'file_path', 'path', 'pattern', 'query', 'url',
-  'prompt', 'message', 'subject', 'description', 'taskId',
-];
 
 const INDENT = /^[^\S\n]*/;
 
@@ -69,16 +49,6 @@ export function tidy(s: string): string {
     .trim();
 }
 
-// `cd <somewhere> && ` / `cd <somewhere>; ` at the head of a command. Measured
-// on a live console: 18 of 18 Bash lines opened with the same 43 characters, so
-// three different commands rendered as the same 47-character row. The directory
-// is constant context the header already carries; the command is the signal.
-// A NEWLINE separates the two as often as `;` or `&&` does — measured on this
-// machine's own transcripts, where every multi-line command opens that way.
-// Anchored, and `cd` and its path must share a line and be ONE token, so `cd`
-// alone, `cdk deploy`, `echo "cd /tmp"` and `git log | grep cd` all survive.
-const LEADING_CD = /^cd[^\S\n]+("[^"]*"|'[^']*'|\S+)[^\S\n]*(?:&&|;|\n)\s*/;
-
 export function capText(s: string): string {
   if (s.length <= TRANSCRIPT_TEXT_CAP) return s;
   // A bare slice can leave a lone high surrogate, which JSON.stringify escapes
@@ -86,37 +56,11 @@ export function capText(s: string): string {
   return `${s.slice(0, TRANSCRIPT_TEXT_CAP - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
 
-export function parseLine(raw: string): TranscriptRecord | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  return parsed as TranscriptRecord;
-}
-
-function describeTool(name: string, input: unknown): string {
-  if (!input || typeof input !== 'object') return name;
-  const fields = input as Record<string, unknown>;
-  for (const key of TOOL_INPUT_KEYS) {
-    const value = fields[key];
-    if (typeof value === 'string' && value.trim()) {
-      const shown = name === 'Bash' ? value.replace(LEADING_CD, '') : value;
-      return capText(`${name}(${tidy(shown)})`);
-    }
-  }
-  return name;
-}
-
 type DiffOp = { sign: DiffSign; text: string };
 
 // Line-level LCS between an Edit's old_string and new_string. Ordinary DP: the
 // inputs are one tool call's worth of text, not a file, so O(n*m) is cheap —
-// except when it isn't, which the guard in diffOfToolUse below covers.
+// except when it isn't, which the guard in diffOfEdit below covers.
 function lineDiff(oldText: string, newText: string): DiffOp[] {
   const oldLines = oldText.split('\n');
   const newLines = newText.split('\n');
@@ -156,7 +100,7 @@ function lineDiff(oldText: string, newText: string): DiffOp[] {
 const LCS_CELL_BUDGET = 500_000;
 
 /**
- * The hunk an Edit or Write's tool_use input carries, before either DIFF_*
+ * The hunk an edit carries, before either DIFF_*
  * cap is applied. There is no file position in this input — old_string and
  * new_string are a substring, not an offset — so line numbers are relative to
  * the snippet (both sides start at 1). They stay correct under duplicate
@@ -164,16 +108,11 @@ const LCS_CELL_BUDGET = 500_000;
  * matching content, so it does not depend on which of several equally valid
  * LCS alignments a repeated line landed in.
  */
-function diffOfToolUse(name: string, input: unknown, agent: string, ts: number): Diff | undefined {
-  if (!input || typeof input !== 'object') return undefined;
-  const fields = input as Record<string, unknown>;
-  const filePath = fields.file_path;
-  if (typeof filePath !== 'string' || !filePath) return undefined;
-
+function diffOfEdit(edit: FileEdit, agent: string, ts: number): Diff | undefined {
   let ops: DiffOp[];
-  if (name === 'Edit' && typeof fields.old_string === 'string' && typeof fields.new_string === 'string') {
-    const oldText = fields.old_string;
-    const newText = fields.new_string;
+  if ('before' in edit) {
+    const oldText = edit.before;
+    const newText = edit.after;
     ops =
       (oldText.split('\n').length + 1) * (newText.split('\n').length + 1) <= LCS_CELL_BUDGET
         ? lineDiff(oldText, newText)
@@ -181,12 +120,13 @@ function diffOfToolUse(name: string, input: unknown, agent: string, ts: number):
             ...oldText.split('\n').map((text): DiffOp => ({ sign: '-', text })),
             ...newText.split('\n').map((text): DiffOp => ({ sign: '+', text })),
           ];
-  } else if (name === 'Write' && typeof fields.content === 'string') {
-    // No prior content is available for a Write — not from this input, and
-    // not by reading the file or shelling to git — so the whole thing shows
-    // as added rather than guessing at what it replaced.
-    ops = fields.content.split('\n').map((text): DiffOp => ({ sign: '+', text }));
+  } else if ('content' in edit) {
+    // No prior content is available for a whole-file write — not from this
+    // input, and not by reading the file or shelling to git — so the whole
+    // thing shows as added rather than guessing at what it replaced.
+    ops = edit.content.split('\n').map((text): DiffOp => ({ sign: '+', text }));
   } else {
+    // shortcut: a ready unified diff is stored but not drawn, parse it when a provider emits one
     return undefined;
   }
 
@@ -216,7 +156,7 @@ function diffOfToolUse(name: string, input: unknown, agent: string, ts: number):
   const newCount = lines.filter((l) => l.sign !== '-').length;
   const hunk: DiffHunk = { header: `@@ -1,${oldCount} +1,${newCount} @@`, lines };
 
-  const diff: Diff = { path: filePath, added, removed, agent, ts, hunks: [hunk] };
+  const diff: Diff = { path: edit.path, added, removed, agent, ts, hunks: [hunk] };
   if (lineCapped || textCapped) diff.truncated = true;
   return diff;
 }
@@ -263,22 +203,17 @@ function deliveryDrafts(content: string): Draft[] {
  * two agree by construction — both route the user text through
  * {@link markerForUserText} — and a test pins them together.
  */
-export function isPromptTurn(rec: TranscriptRecord): boolean {
-  // No `isSidechain` guard: the fold's record sets are already per-agent, so a
+export function isPromptTurn(rec: SessionRecord): boolean {
+  // No sidechain guard: the fold's record sets are already per-agent, so a
   // subagent's records are filed under the subagent and never reach a lead's
   // count. Adding one here would only make this disagree with the derivation.
-  if (rec.type !== 'user') return false;
-  const content = rec.message?.content;
-  if (typeof content === 'string') {
-    return splitTeammateDelivery(content).some(
-      (part) => part.from === undefined && tidy(part.text) !== '' && markerForUserText(part.text) === '\u276f',
+  if (rec.role !== 'user') return false;
+  return rec.parts.some((part) => {
+    if (part.kind !== 'text') return false;
+    if (!part.delivered) return tidy(part.text) !== '';
+    return splitTeammateDelivery(part.text).some(
+      (piece) => piece.from === undefined && tidy(piece.text) !== '' && markerForUserText(piece.text) === '❯',
     );
-  }
-  if (!Array.isArray(content)) return false;
-  return content.some((block) => {
-    if (!block || typeof block !== 'object') return false;
-    const b = block as { type?: string; text?: string };
-    return b.type === 'text' && typeof b.text === 'string' && tidy(b.text) !== '';
   });
 }
 
@@ -305,43 +240,11 @@ function markerForResult(text: string, isError: boolean): Marker {
 }
 
 /**
- * The console's own deny message for "Chat about this". A tool_result carries
+ * The console's own deny message for "Chat about this". A tool result carries
  * no tool name, so the decline is recognised by this exact text instead of by
  * the call it answers.
  */
 export const DECLINE_MESSAGE = 'User declined to answer';
-
-// Claude Code records an answered AskUserQuestion as `toolUseResult: {
-// questions, answers }`, answers keyed by question text — enough to draw it
-// without the tool_use it answers.
-function answeredQuestions(result: unknown): { header: string; answer: string }[] | undefined {
-  if (!result || typeof result !== 'object') return undefined;
-  const { questions, answers } = result as { questions?: unknown; answers?: unknown };
-  if (!Array.isArray(questions) || !answers || typeof answers !== 'object') return undefined;
-  return questions.map((q) => {
-    const { question, header } = (q ?? {}) as { question?: unknown; header?: unknown };
-    const answer = typeof question === 'string' ? (answers as Record<string, unknown>)[question] : undefined;
-    return { header: typeof header === 'string' ? header : '', answer: typeof answer === 'string' ? answer : '' };
-  });
-}
-
-function resultText(content: unknown): string {
-  if (typeof content === 'string') return tidy(content);
-  if (Array.isArray(content)) {
-    return tidy(
-      content
-        .map((block) => {
-          if (block && typeof block === 'object') {
-            const text = (block as { text?: unknown }).text;
-            if (typeof text === 'string') return text;
-          }
-          return JSON.stringify(block);
-        })
-        .join(' '),
-    );
-  }
-  return tidy(JSON.stringify(content ?? ''));
-}
 
 interface Draft {
   marker: Marker;
@@ -363,43 +266,36 @@ interface Draft {
  * to. Defaulted rather than required so a caller that has none still compiles;
  * such a caller gets a diff with an empty `agent`.
  */
-function draftsOf(rec: TranscriptRecord, agent = ''): { ts: number; drafts: Draft[] } | null {
-  if (!rec.uuid || !rec.timestamp) return null;
-  const ts = Date.parse(rec.timestamp);
-  if (Number.isNaN(ts)) return null;
-
+function draftsOf(rec: SessionRecord, agent = ''): { ts: number; drafts: Draft[] } | null {
+  if (!rec.id || rec.ts === undefined) return null;
+  const ts = rec.ts;
   const drafts: Draft[] = [];
-  const content = rec.message?.content;
 
-  if (rec.type === 'user') {
-    if (typeof content === 'string') {
-      for (const draft of deliveryDrafts(content)) drafts.push(draft);
-    } else if (Array.isArray(content)) {
-      for (const block of content) {
-        if (!block || typeof block !== 'object') continue;
-        const b = block as { type?: string; content?: unknown; is_error?: boolean; text?: string };
-        if (b.type === 'tool_result') {
-          const answers = answeredQuestions(rec.toolUseResult);
-          const text = resultText(b.content);
-          if (answers) drafts.push({ marker: '⎿', text: "User answered Claude's questions:", answers });
-          else if (text === DECLINE_MESSAGE) drafts.push({ marker: '⎿', text: 'User declined to answer · wants to chat' });
-          else if (text) drafts.push({ marker: markerForResult(text, b.is_error === true), text });
-        } else if (b.type === 'text' && typeof b.text === 'string') {
-          const text = tidy(b.text);
+  if (rec.role === 'user') {
+    for (const part of rec.parts) {
+      if (part.kind === 'toolResult') {
+        const text = tidy(part.text);
+        if (part.answers) drafts.push({ marker: '⎿', text: "User answered Claude's questions:", answers: part.answers });
+        else if (text === DECLINE_MESSAGE) drafts.push({ marker: '⎿', text: 'User declined to answer · wants to chat' });
+        else if (text) drafts.push({ marker: markerForResult(text, part.error === true), text });
+      } else if (part.kind === 'text') {
+        if (part.delivered) {
+          for (const draft of deliveryDrafts(part.text)) drafts.push(draft);
+        } else {
+          const text = tidy(part.text);
           if (text) drafts.push({ marker: '❯', text });
         }
       }
     }
-  } else if (rec.type === 'assistant' && Array.isArray(content)) {
-    for (const block of content) {
-      if (!block || typeof block !== 'object') continue;
-      const b = block as { type?: string; text?: string; name?: string; input?: unknown };
-      if (b.type === 'text' && typeof b.text === 'string') {
-        const text = tidy(b.text);
+  } else if (rec.role === 'assistant') {
+    for (const part of rec.parts) {
+      if (part.kind === 'text') {
+        const text = tidy(part.text);
         if (text) drafts.push({ marker: '⏺', text });
-      } else if (b.type === 'tool_use' && typeof b.name === 'string') {
-        const diff = diffOfToolUse(b.name, b.input, agent, ts);
-        const draft: Draft = { marker: '⏺', text: describeTool(b.name, b.input) };
+      } else if (part.kind === 'toolCall') {
+        const edit = part.edits?.[0];
+        const diff = edit ? diffOfEdit(edit, agent, ts) : undefined;
+        const draft: Draft = { marker: '⏺', text: part.label };
         if (diff) draft.diff = diff;
         drafts.push(draft);
       }
@@ -409,11 +305,11 @@ function draftsOf(rec: TranscriptRecord, agent = ''): { ts: number; drafts: Draf
   return { ts, drafts };
 }
 
-export function toTranscriptLines(rec: TranscriptRecord, agent = ''): TranscriptLine[] {
+export function toTranscriptLines(rec: SessionRecord, agent = ''): TranscriptLine[] {
   const built = draftsOf(rec, agent);
   if (!built) return [];
   return built.drafts.map((draft, i) => ({
-    id: `${rec.uuid}#${i}`,
+    id: `${rec.id}#${i}`,
     marker: draft.marker,
     text: capText(draft.text),
     ts: built.ts,
@@ -434,32 +330,24 @@ export function toTranscriptLines(rec: TranscriptRecord, agent = ''): Transcript
  * Undefined when the index names no row of this record.
  */
 /** The failed tool results in one record, flattened like their `✗` lines — the trace's error marks. */
-export function toolErrorsOf(rec: TranscriptRecord): string[] {
-  const content = rec.message?.content;
-  if (rec.type !== 'user' || !Array.isArray(content)) return [];
+export function toolErrorsOf(rec: SessionRecord): string[] {
+  if (rec.role !== 'user') return [];
   const out: string[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const b = block as { type?: string; content?: unknown; is_error?: boolean };
-    if (b.type !== 'tool_result' || b.is_error !== true) continue;
-    const text = resultText(b.content);
+  for (const part of rec.parts) {
+    if (part.kind !== 'toolResult' || !part.error) continue;
+    const text = tidy(part.text);
     if (text && text !== DECLINE_MESSAGE) out.push(capText(text.replace(/\s+/g, ' ').trim()));
   }
   return out;
 }
 
-export function fullLineText(rec: TranscriptRecord, index: number): string | undefined {
+export function fullLineText(rec: SessionRecord, index: number): string | undefined {
   return draftsOf(rec)?.drafts[index]?.text;
 }
 
-export function currentToolOf(rec: TranscriptRecord): string | undefined {
-  const content = rec.message?.content;
-  if (rec.type !== 'assistant' || !Array.isArray(content)) return undefined;
+export function currentToolOf(rec: SessionRecord): string | undefined {
+  if (rec.role !== 'assistant') return undefined;
   let found: string | undefined;
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const b = block as { type?: string; name?: string; input?: unknown };
-    if (b.type === 'tool_use' && typeof b.name === 'string') found = describeTool(b.name, b.input);
-  }
+  for (const part of rec.parts) if (part.kind === 'toolCall') found = part.label;
   return found;
 }

@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { resolveModel } from './catalog';
-import { tokensOfUsage, type ClaudeUsage } from './providers/claude';
-import type { TranscriptRecord } from './transcript';
+import { recordOf, tokensOfUsage, type ClaudeLine as TranscriptRecord, type ClaudeUsage } from './providers/claude';
 import {
   contextOccupancy,
   costOf,
@@ -147,7 +146,7 @@ describe('totalCost', () => {
 describe('contextOccupancy', () => {
   it('sums input + cache_read + cache_creation of the last assistant record', () => {
     // last assistant record of the alpha transcript: 2 + 14835 + 19632
-    expect(contextOccupancy(alphaTranscript)).toBe(34469);
+    expect(contextOccupancy(alphaTranscript.map(recordOf))).toBe(34469);
   });
 
   it('falls back to compactMetadata.postTokens when nothing follows a compact boundary', () => {
@@ -158,7 +157,7 @@ describe('contextOccupancy', () => {
       timestamp: '2026-08-27T15:10:45.000Z',
       compactMetadata: { postTokens: 12000 },
     };
-    expect(contextOccupancy([...alphaTranscript, boundary])).toBe(12000);
+    expect(contextOccupancy([...alphaTranscript.map(recordOf), recordOf(boundary)])).toBe(12000);
   });
 
   it('recomputes from the first assistant record after a compact boundary', () => {
@@ -184,7 +183,7 @@ describe('contextOccupancy', () => {
         },
       },
     };
-    expect(contextOccupancy([...alphaTranscript, boundary, after])).toBe(303);
+    expect(contextOccupancy([...alphaTranscript.map(recordOf), recordOf(boundary), recordOf(after)])).toBe(303);
   });
 
   it('ignores api-error assistant records', () => {
@@ -199,7 +198,7 @@ describe('contextOccupancy', () => {
         usage: { input_tokens: 999999, output_tokens: 0 },
       },
     };
-    expect(contextOccupancy([...alphaTranscript, errored])).toBe(34469);
+    expect(contextOccupancy([...alphaTranscript.map(recordOf), recordOf(errored)])).toBe(34469);
   });
 
   it('returns 0 for an empty record list', () => {
@@ -213,7 +212,7 @@ describe('contextOccupancy', () => {
 // reads.
 describe('usageRecordsOf', () => {
   it('takes one record per usage-bearing assistant line, keyed on the message id', () => {
-    const records = usageRecordsOf(alphaTranscript);
+    const records = usageRecordsOf(alphaTranscript.map(recordOf));
     expect(alphaTranscript).toHaveLength(27);
     expect(records).toHaveLength(13);
     expect(records[0].messageId).toBe('msg_011CeTTwecxfqFMr8UmnzxZN');
@@ -227,14 +226,14 @@ describe('usageRecordsOf', () => {
       usageRecordsOf([
         { type: 'user', uuid: 'u1', message: { role: 'user' } },
         { type: 'assistant', uuid: 'a1', message: { id: 'm1', model: 'x' } },
-      ]),
+      ].map(recordOf)),
     ).toEqual([]);
   });
 
   it('falls back to the record uuid when the message carries no id', () => {
     const records = usageRecordsOf([
       { type: 'assistant', uuid: 'no-message-id', message: { usage: { input_tokens: 1, output_tokens: 2 } } },
-    ]);
+    ].map(recordOf));
     expect(records).toEqual([
       { messageId: 'no-message-id', model: '', tokens: tokensOfUsage({ input_tokens: 1, output_tokens: 2 }) },
     ]);
@@ -243,7 +242,7 @@ describe('usageRecordsOf', () => {
 
 describe('tokensOf', () => {
   it('sums input, output and cache creation — never cache reads', () => {
-    const records = usageRecordsOf(alphaTranscript);
+    const records = usageRecordsOf(alphaTranscript.map(recordOf));
     expect(tokensOf(records)).toBe(129853);
     expect(tokensOf(dedupeUsage(records))).toBe(54065);
   });
