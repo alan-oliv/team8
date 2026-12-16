@@ -87,7 +87,7 @@ async function ingestAll(): Promise<StoredEvent[]> {
 // claimed/closed marks carry the task event's append time, which is the wall clock.
 function stable(value: unknown): string {
   const dropAppendTime = function (this: { kind?: string }, key: string, v: unknown) {
-    return key === 'ts' && (this.kind === 'claimed' || this.kind === 'closed') ? undefined : v;
+    return key === 'ts' && (this.kind === 'claimed' || this.kind === 'closed') ? '<append-time>' : v;
   };
   return JSON.stringify(value, dropAppendTime, 2).split(home).join('<home>');
 }
@@ -109,8 +109,29 @@ describe('characterisation of the record pipeline', () => {
         JSON.stringify(sidecars.find((s) => s.name === name)),
       );
     }
-    const frames = fixture<unknown>('lead-transcript-teammate-frames.json');
-    const leadRecords = Array.isArray(frames) ? frames : (frames as { records: unknown[] }).records;
+    const digest = fixture<Array<{ timestamp: string; frames: string[] }>>('lead-transcript-teammate-frames.json');
+    const leadRecords: unknown[] = digest
+      .filter((r) => r.frames.length)
+      .map((r, i) => ({
+        type: 'user',
+        uuid: `lead-${i}`,
+        timestamp: r.timestamp,
+        message: { role: 'user', content: r.frames.join('\n') },
+      }));
+    const after = (s: number) => new Date(Date.parse(digest[digest.length - 1].timestamp) + s * 1000).toISOString();
+    leadRecords.push(
+      { type: 'assistant', uuid: 'lead-edit', timestamp: after(1), message: { role: 'assistant', id: 'msg_lead_edit', model: 'claude-opus-5-5',
+          usage: { input_tokens: 12, output_tokens: 40, cache_read_input_tokens: 9000, cache_creation_input_tokens: 300, cache_creation: { ephemeral_1h_input_tokens: 100 } },
+          content: [{ type: 'text', text: 'Renaming the helper.' },
+                    { type: 'tool_use', id: 'toolu_edit', name: 'Edit', input: { file_path: '/repo/src/a.ts', old_string: 'const a = 1;\nconst b = 2;\n', new_string: 'const a = 1;\nconst c = 3;\nconst b = 2;\n' } }] } },
+      { type: 'user', uuid: 'lead-edit-result', timestamp: after(2), toolUseResult: { filePath: '/repo/src/a.ts' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_edit', content: 'The file /repo/src/a.ts has been updated.' }] } },
+      { type: 'assistant', uuid: 'lead-write', timestamp: after(3), message: { role: 'assistant', id: 'msg_lead_write', model: 'claude-opus-5-5',
+          usage: { input_tokens: 5, output_tokens: 20, cache_read_input_tokens: 9300 },
+          content: [{ type: 'tool_use', id: 'toolu_write', name: 'Write', input: { file_path: '/repo/notes.md', content: '# Notes\n\none\ntwo\n' } }] } },
+      { type: 'user', uuid: 'lead-write-result', timestamp: after(4), toolUseResult: { type: 'create' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_write', content: 'boom: permission denied', is_error: true }] } },
+    );
     await fs.writeFile(path.join(paths.projects, SLUG, `${LEAD_SESSION}.jsonl`), jsonl(leadRecords));
 
     const events = await ingestAll();
@@ -143,6 +164,12 @@ describe('characterisation of the record pipeline', () => {
     for (const [agentId, records] of Object.entries(usage.agents)) {
       await fs.writeFile(path.join(runDir, `agent-${agentId}.jsonl`), jsonl(records));
     }
+
+    await fs.mkdir(path.join(paths.projects, SLUG, LEAD_SESSION, 'workflows'), { recursive: true });
+    await fs.copyFile(
+      path.join(FIXTURES, 'workflow-run.json'),
+      path.join(paths.projects, SLUG, LEAD_SESSION, 'workflows', 'wf_d36b25c0-f96.json'),
+    );
 
     const events = await ingestAll();
     const usageRows = events.filter((e) => e.kind === 'workflow-usage').map((e) => e.payload);

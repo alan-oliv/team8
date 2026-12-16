@@ -114,10 +114,12 @@
         "timeline": [],
         "marks": [
           {
+            "ts": "<append-time>",
             "kind": "claimed",
             "text": "1 · SPIKE probe A — report your identity"
           },
           {
+            "ts": "<append-time>",
             "kind": "closed",
             "text": "1 · SPIKE probe A — report your identity"
           }
@@ -150,6 +152,7 @@
         "timeline": [],
         "marks": [
           {
+            "ts": "<append-time>",
             "kind": "claimed",
             "text": "2 · SPIKE probe B — report your identity"
           }
