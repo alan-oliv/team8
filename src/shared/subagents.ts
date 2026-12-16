@@ -416,7 +416,7 @@ export function foldSubagentRecords(fold: SubagentFold, records: readonly Transc
 
   for (const u of usageRecordsOf(records as TranscriptRecord[])) {
     const best = fold.usage.get(u.messageId);
-    if (!best || u.usage.output_tokens > best.usage.output_tokens) fold.usage.set(u.messageId, u);
+    if (!best || u.tokens.output > best.tokens.output) fold.usage.set(u.messageId, u);
   }
   // Only when this chunk actually holds the newest context-bearing record —
   // `contextOccupancy` of a chunk that holds none is 0, which would erase a

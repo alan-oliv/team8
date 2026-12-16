@@ -534,7 +534,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     const ledger = usageLedger.get(file) ?? new Map<string, UsageRecord>();
     for (const u of usageRecordsOf(records)) {
       const best = ledger.get(u.messageId);
-      if (!best || u.usage.output_tokens > best.usage.output_tokens) ledger.set(u.messageId, u);
+      if (!best || u.tokens.output > best.tokens.output) ledger.set(u.messageId, u);
     }
     usageLedger.set(file, ledger);
     const files = ledgerFiles.get(agent) ?? new Set<string>();
@@ -572,7 +572,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       for (const f of files) {
         for (const [id, u] of usageLedger.get(f) ?? []) {
           const prev = best.get(id);
-          if (!prev || u.usage.output_tokens > prev.usage.output_tokens) best.set(id, u);
+          if (!prev || u.tokens.output > prev.tokens.output) best.set(id, u);
         }
       }
       all = [...best.values()];

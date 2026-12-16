@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { WorkflowAgent, WorkflowRun, WorkflowUsage as WorkflowUsageFigures } from '../../shared/domain';
 import { addSplits, usdCost, type TokenSplit } from '../../shared/cost';
 import type { TranscriptRecord } from '../../shared/transcript';
-import { totalCost, usageRecordsOf, type Usage } from '../../shared/usage';
+import type { ClaudeUsage } from '../../shared/providers/claude';
+import { totalCost, usageRecordsOf } from '../../shared/usage';
 import {
   attachWorkflowUsage,
   emptyWorkflowUsageFold,
@@ -489,7 +490,7 @@ describe('the measured-spend figure (decision 31)', () => {
   // has to survive the fold and the attach for runCost to agree with the
   // status bar, which prices record by record.
   it('runCost prices a claude-haiku-5-5 agent’s long prompts as the status bar does', () => {
-    const turn = (id: string, usage: Usage): TranscriptRecord => ({
+    const turn = (id: string, usage: ClaudeUsage): TranscriptRecord => ({
       type: 'assistant',
       uuid: id,
       timestamp: '2026-08-30T03:00:00.000Z',

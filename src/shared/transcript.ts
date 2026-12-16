@@ -1,13 +1,13 @@
 import type { Diff, DiffHunk, DiffLine, DiffSign, Marker, TranscriptLine } from './domain';
 import { DIFF_LINES_CAP, DIFF_LINE_TEXT_CAP } from './domain';
 import { splitTeammateDelivery } from './mailbox';
-import type { Usage } from './usage';
+import type { ClaudeUsage } from './providers/claude';
 
 export interface TranscriptRecord {           // one parsed JSONL line, loosely typed
   type?: string; uuid?: string; timestamp?: string; isSidechain?: boolean;
   isApiErrorMessage?: boolean; agentId?: string; subtype?: string;
   compactMetadata?: { postTokens?: number };
-  message?: { id?: string; model?: string; role?: string; usage?: Usage; content?: unknown };
+  message?: { id?: string; model?: string; role?: string; usage?: ClaudeUsage; content?: unknown };
   toolUseResult?: unknown;
   /**
    * A turn the harness queued rather than delivered — `type: 'attachment'`, no

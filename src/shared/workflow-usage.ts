@@ -2,7 +2,9 @@ import type { WorkflowAgent, WorkflowBurn, WorkflowUsage } from './domain';
 import { WORKFLOW_BURN_SAMPLES } from './domain';
 import { addSplits, splitTok, type TokenSplit } from './cost';
 import type { TranscriptRecord } from './transcript';
-import type { Usage, UsageRecord } from './usage';
+import { tokensOfUsage } from './providers/claude';
+import type { Tokens } from './record';
+import type { UsageRecord } from './usage';
 
 /**
  * What a workflow run actually spent, read from its agents' own transcripts at
@@ -34,7 +36,7 @@ import type { Usage, UsageRecord } from './usage';
 interface Turn {
   ts: number;
   model: string;
-  usage: Usage;
+  tokens: Tokens;
 }
 
 /**
@@ -84,15 +86,16 @@ export function foldWorkflowAgentRecords(
     if (Number.isNaN(ts)) continue;
     const messageId = rec.message?.id ?? rec.uuid ?? '';
     if (!messageId) continue;
+    const tokens = tokensOfUsage(usage);
     const best = turns.get(messageId);
     // A streamed message is written several times with a growing output count.
-    if (best && best.usage.output_tokens >= (usage.output_tokens ?? 0)) continue;
-    turns.set(messageId, { ts, model: rec.message?.model ?? '', usage });
+    if (best && best.tokens.output >= tokens.output) continue;
+    turns.set(messageId, { ts, model: rec.message?.model ?? '', tokens });
   }
 }
 
 const recordsOf = (turns: Map<string, Turn>): UsageRecord[] =>
-  [...turns].map(([messageId, t]) => ({ messageId, model: t.model, usage: t.usage }));
+  [...turns].map(([messageId, t]) => ({ messageId, model: t.model, tokens: t.tokens }));
 
 const TOTAL = (split: TokenSplit): number =>
   split.in + split.out + split.cacheWrite + split.cacheRead;
@@ -127,7 +130,7 @@ export function burnOf(turns: readonly Turn[]): WorkflowBurn {
   const perBucket = new Array<number>(buckets).fill(0);
   for (const turn of sorted) {
     const at = Math.min(buckets - 1, Math.floor((turn.ts - startedAt) / stepMs));
-    perBucket[at] += TOTAL(splitTok([{ messageId: '', model: turn.model, usage: turn.usage }]));
+    perBucket[at] += TOTAL(splitTok([{ messageId: '', model: turn.model, tokens: turn.tokens }]));
   }
   const cumulative: number[] = [];
   let running = 0;

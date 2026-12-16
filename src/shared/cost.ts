@@ -1,6 +1,7 @@
 import catalogJson from './catalog.json';
 import { longPromptOf, longPromptPricing, pricingFor, resolveModel, type PricingTier } from './catalog';
-import { dedupeUsage, type Usage, type UsageRecord } from './usage';
+import type { Tokens } from './record';
+import { dedupeUsage, type UsageRecord } from './usage';
 
 /**
  * The usage dashboard's cost model: one rate source, one token split, one
@@ -100,11 +101,10 @@ export function rateOf(model: string): ModelRate {
  */
 export function splitTok(records: readonly UsageRecord[]): TokenSplit {
   const split = noTokens();
-  for (const { model, usage } of dedupeUsage([...records])) {
-    addUsage(split, usage);
-    const prompt =
-      (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
-    if (longPromptPricing(model, prompt)) addUsage((split.longPrompt ??= noTokens()), usage);
+  for (const { model, tokens } of dedupeUsage([...records])) {
+    addUsage(split, tokens);
+    const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite;
+    if (longPromptPricing(model, prompt)) addUsage((split.longPrompt ??= noTokens()), tokens);
   }
   return split;
 }
@@ -113,13 +113,12 @@ function noTokens(): TokenSplit {
   return { in: 0, out: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0 };
 }
 
-function addUsage(into: TokenSplit, usage: Usage): void {
-  const created = usage.cache_creation_input_tokens ?? 0;
-  into.in += usage.input_tokens ?? 0;
-  into.out += usage.output_tokens ?? 0;
-  into.cacheWrite += created;
-  into.cacheWrite1h += Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, created);
-  into.cacheRead += usage.cache_read_input_tokens ?? 0;
+function addUsage(into: TokenSplit, tokens: Tokens): void {
+  into.in += tokens.input;
+  into.out += tokens.output;
+  into.cacheWrite += tokens.cacheWrite;
+  into.cacheWrite1h += tokens.cacheWriteLong ?? 0;
+  into.cacheRead += tokens.cacheRead;
 }
 
 /**
