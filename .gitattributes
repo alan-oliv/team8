@@ -1,2 +1,9 @@
 # Built by the version-bump workflow; collapsed in diffs.
 plugin/dist/** linguist-generated=true -diff
+# Copied from plugin/ by build:herdr and committed by the version-bump workflow; collapsed in diffs.
+plugin-herdr/skills/** linguist-generated=true -diff
+plugin-herdr/agents/** linguist-generated=true -diff
+plugin-herdr/dist/** linguist-generated=true -diff
+plugin-herdr/bin/task-gate.sh linguist-generated=true -diff
+plugin-herdr/bin/agent-gate.sh linguist-generated=true -diff
+plugin-herdr/commands/measure.md linguist-generated=true -diff

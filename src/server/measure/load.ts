@@ -38,6 +38,54 @@ async function firstTimestamp(file: string): Promise<number> {
   return Infinity;
 }
 
+const HEAD_BYTES = 256 * 1024;
+
+// A teammate in its own pane (teammate mode tmux) is a session of its own beside
+// the lead's file. Its records name its team and itself; the lead's name neither,
+// so the team is found through its roster, or by the name a default team gets.
+async function teamsLedBy(claudeHome: string, sessionId: string): Promise<Set<string>> {
+  const names = new Set([`session-${sessionId.slice(0, 8)}`]);
+  const teams = path.join(claudeHome, 'teams');
+  let dirs: string[] = [];
+  try {
+    dirs = await fs.readdir(teams);
+  } catch {
+    // No teams folder: the default name is all there is.
+  }
+  for (const dir of dirs) {
+    try {
+      const roster = JSON.parse(await fs.readFile(path.join(teams, dir, 'config.json'), 'utf8')) as { leadSessionId?: unknown };
+      if (roster.leadSessionId === sessionId) names.add(dir);
+    } catch {
+      // Not a roster.
+    }
+  }
+  return names;
+}
+
+// The pane teammate a session file belongs to, when its team is one of `teams`.
+// Only the head is read: the folder can hold hundreds of MB, and the first records carry the names.
+async function paneTeammate(file: string, teams: Set<string>): Promise<string | null> {
+  const fh = await fs.open(file, 'r');
+  try {
+    const head = Buffer.alloc(HEAD_BYTES);
+    const { bytesRead } = await fh.read(head, 0, HEAD_BYTES, 0);
+    for (const line of head.toString('utf8', 0, bytesRead).split('\n')) {
+      let r: { teamName?: unknown; agentName?: unknown } | null;
+      try {
+        r = JSON.parse(line) as typeof r;
+      } catch {
+        continue;
+      }
+      if (typeof r?.teamName !== 'string') continue;
+      return teams.has(r.teamName) && typeof r.agentName === 'string' ? r.agentName : null;
+    }
+  } finally {
+    await fh.close();
+  }
+  return null;
+}
+
 export async function findSession(claudeHome: string, sessionId: string): Promise<SessionFiles | null> {
   const projects = path.join(claudeHome, 'projects');
   let dirs: string[];
@@ -61,12 +109,7 @@ export async function findSession(claudeHome: string, sessionId: string): Promis
     } catch {
       // A session that never spawned anything has no subagents folder.
     }
-    // The file name's hex is random, so only the first timestamp says which incarnation came first.
-    const firstAt = new Map<string, number>();
-    for (const file of files) firstAt.set(file, await firstTimestamp(path.join(subdir, file)));
-    files.sort((a, b) => firstAt.get(a)! - firstAt.get(b)! || 0);
-    const seen = new Map<string, number>();
-    const agents: SessionFiles['agents'] = [];
+    const found: Array<{ name: string; agentType: string; path: string }> = [];
     for (const file of files) {
       let name = SUBAGENT_FILE.exec(file)?.[1] ?? file.replace(/\.jsonl$/, '');
       let agentType = '';
@@ -77,10 +120,26 @@ export async function findSession(claudeHome: string, sessionId: string): Promis
       } catch {
         // No meta.json: keep the name from the file.
       }
-      const role = roles.get(name) ?? roleOf(agentType);
-      const n = (seen.get(name) ?? 0) + 1;
-      seen.set(name, n);
-      agents.push({ name: n > 1 ? `${name}#${n}` : name, role, path: path.join(subdir, file) }); // a respawn under the same name
+      found.push({ name, agentType, path: path.join(subdir, file) });
+    }
+    const teams = await teamsLedBy(claudeHome, sessionId);
+    for (const file of (await fs.readdir(path.join(projects, dir))).sort()) {
+      const sibling = path.join(projects, dir, file);
+      if (!file.endsWith('.jsonl') || sibling === lead) continue;
+      const name = await paneTeammate(sibling, teams);
+      if (name) found.push({ name, agentType: '', path: sibling });
+    }
+    // The file name's hex is random, so only the first timestamp says which incarnation came first.
+    const firstAt = new Map<string, number>();
+    for (const f of found) firstAt.set(f.path, await firstTimestamp(f.path));
+    found.sort((a, b) => firstAt.get(a.path)! - firstAt.get(b.path)! || 0);
+    const seen = new Map<string, number>();
+    const agents: SessionFiles['agents'] = [];
+    for (const f of found) {
+      const role = roles.get(f.name) ?? roleOf(f.agentType);
+      const n = (seen.get(f.name) ?? 0) + 1;
+      seen.set(f.name, n);
+      agents.push({ name: n > 1 ? `${f.name}#${n}` : f.name, role, path: f.path }); // a respawn under the same name
     }
     return { sessionId, lead, agents };
   }

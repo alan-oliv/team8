@@ -1,0 +1,20 @@
+{
+  "description": "team8 for herdr. PreToolUse on TaskCreate and TaskUpdate runs task-gate.sh, which gates a team8 task's metadata and a teammate's completion on the call's own input. PreToolUse on Agent runs agent-gate.sh, which keeps the isolation flag consistent across a session's named team8 spawns. SessionStart runs herdr-session.sh, which re-points $CLAUDE_CONFIG_DIR/team8-herdr/shim at this plugin version's shim folder and tells a lead inside herdr when it was not started through the claude() function from /team8:setup. Nothing here talks to a console: this plugin has none. Timeouts are in seconds.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "TaskCreate|TaskUpdate",
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/task-gate.sh\"", "timeout": 5 }]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agent-gate.sh\"", "timeout": 5 }]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/herdr-session.sh\"", "timeout": 5 }]
+      }
+    ]
+  }
+}
