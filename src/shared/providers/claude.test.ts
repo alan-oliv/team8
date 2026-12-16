@@ -22,6 +22,10 @@ describe('recordOf: identity', () => {
     expect(recordOf(line({ type: 'file-history-snapshot' })).role).toBe('other');
   });
 
+  it('reads a null line as an empty other record', () => {
+    expect(recordOf(null as unknown as ClaudeLine)).toEqual({ id: '', role: 'other', parts: [] });
+  });
+
   it('returns the same record object for the same line object', () => {
     const l = assistant([{ type: 'text', text: 'hi' }]);
     expect(recordOf(l)).toBe(recordOf(l));
@@ -37,6 +41,14 @@ describe('recordOf: text', () => {
 
   it('marks a user turn that arrived as one string as delivered', () => {
     expect(recordOf(user('hello')).parts).toEqual([{ kind: 'text', text: 'hello', delivered: true }]);
+  });
+
+  it('keeps a tool result and a text block of one user turn in order', () => {
+    const rec = recordOf(user([{ type: 'tool_result', tool_use_id: 't1', content: 'r' }, { type: 'text', text: 't' }]));
+    expect(rec.parts).toEqual([
+      { kind: 'toolResult', callId: 't1', text: 'r' },
+      { kind: 'text', text: 't' },
+    ]);
   });
 
   it('does not mark a user text block as delivered', () => {
@@ -81,15 +93,18 @@ describe('recordOf: tool calls', () => {
     const input = { name: 'scout', description: 'Look around', subagent_type: 'Explore', model: 'haiku', prompt: 'go' };
     for (const name of ['Task', 'Agent']) {
       const rec = recordOf(assistant([{ type: 'tool_use', id: 't1', name, input }]));
-      expect(rec.parts[0]).toMatchObject({
-        dispatch: { name: 'scout', description: 'Look around', agentType: 'Explore', model: 'haiku' },
+      expect((rec.parts[0] as { dispatch?: unknown }).dispatch).toEqual({
+        name: 'scout',
+        description: 'Look around',
+        agentType: 'Explore',
+        model: 'haiku',
       });
     }
   });
 
   it('marks a dispatch with no usable input as an empty dispatch', () => {
     const rec = recordOf(assistant([{ type: 'tool_use', id: 't1', name: 'Agent' }]));
-    expect(rec.parts[0]).toMatchObject({ dispatch: {} });
+    expect((rec.parts[0] as { dispatch?: unknown }).dispatch).toEqual({});
   });
 
   it('gives a call with no id an empty callId', () => {
@@ -109,6 +124,11 @@ describe('recordOf: tool results', () => {
     const content = [{ type: 'text', text: 'a' }, { type: 'image', source: 1 }];
     const rec = recordOf(user([{ type: 'tool_result', tool_use_id: 't1', content }]));
     expect(rec.parts[0]).toMatchObject({ text: 'a {"type":"image","source":1}' });
+  });
+
+  it('reads a result with no content as two quote characters, as the renderer shows it today', () => {
+    const rec = recordOf(user([{ type: 'tool_result', tool_use_id: 't1' }]));
+    expect(rec.parts[0]).toMatchObject({ text: '""' });
   });
 
   it('marks a failed result', () => {
@@ -165,6 +185,14 @@ describe('recordOf: model and usage', () => {
     });
   });
 
+  it('keeps the call of an API error line that has usage', () => {
+    const rec = recordOf(
+      line({ type: 'assistant', isApiErrorMessage: true, message: { id: 'msg_1', content: [], usage: { input_tokens: 1, output_tokens: 1 } } }),
+    );
+    expect(rec.call).toEqual({ id: 'msg_1', tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } });
+    expect(rec.flags).toEqual({ apiError: true });
+  });
+
   it('falls back to the uuid when the message has no id', () => {
     expect(recordOf(assistant([], { usage: { input_tokens: 1, output_tokens: 1 } })).call?.id).toBe('u1');
   });
@@ -203,6 +231,10 @@ describe('recordOf: flags, compaction, notices', () => {
   it('reads a compact boundary with its post-compaction size', () => {
     const rec = recordOf(line({ type: 'system', subtype: 'compact_boundary', compactMetadata: { postTokens: 1234 } }));
     expect(rec.compaction).toEqual({ postTokens: 1234 });
+  });
+
+  it('reads a compact boundary with no metadata as an empty compaction', () => {
+    expect(recordOf(line({ type: 'system', subtype: 'compact_boundary' })).compaction).toEqual({});
   });
 
   const notice = (body: string) => `<task-notification>${body}</task-notification>`;
