@@ -22,6 +22,7 @@ import { splitTok, type TokenSplit } from '../shared/cost';
 import type { SessionRecord } from '../shared/record';
 import { dispatchIdsOf, resultIdsOf } from '../shared/subagents';
 import { planWriteOf } from './plan';
+import { recordsOf } from './project';
 
 export type EventKind =
   | 'roster'
@@ -227,12 +228,6 @@ function toolUseIdOf(payload: unknown): string | undefined {
 // Two scalars off a TranscriptPayload (project.ts owns the shape). The store
 // cannot rewrite a payload without forcing a whole-file compaction, but it can
 // read one to decide whether to keep the row — the same exception needsYouId is.
-function recordCount(payload: unknown): number {
-  const recs =
-    payload && typeof payload === 'object' ? (payload as { records?: unknown }).records : undefined;
-  return Array.isArray(recs) ? recs.length : 0;
-}
-
 function readsFromStart(payload: unknown): boolean {
   return (
     payload !== null &&
@@ -261,12 +256,6 @@ function totalsOf(payload: unknown): Snapshot | undefined {
   return totals != null && typeof totals === 'object' ? (totals as Snapshot) : undefined;
 }
 
-function recordsOf(payload: unknown): SessionRecord[] {
-  const recs =
-    payload && typeof payload === 'object' ? (payload as { records?: unknown }).records : undefined;
-  return Array.isArray(recs) ? (recs as SessionRecord[]) : [];
-}
-
 /**
  * The snapshot project() would derive from these rows by summing their records
  * — its own fallback when the log carries none, reproduced here so the store
@@ -275,11 +264,9 @@ function recordsOf(payload: unknown): SessionRecord[] {
  * aggregate to them: an aggregate is not a term, and a cut can split a group.
  */
 function usageFrom(rows: StoredEvent[]): Snapshot {
-  const recs: SessionRecord[] = [];
-  // A null row would throw inside usageRecordsOf, and a throw HERE takes the
-  // whole store down rather than one publish. The ingest's reader keeps such
-  // rows out, but the log is a text file an operator can hand-edit.
-  for (const e of rows) for (const r of recordsOf(e.payload)) if (r != null) recs.push(r);
+  // A throw HERE takes the whole store down rather than one publish, which is
+  // why every read of a row's records goes through recordsOf.
+  const recs = rows.flatMap((e) => recordsOf(e.payload));
   const usage = dedupeUsage(usageRecordsOf(recs));
   return { costUsd: totalCost(usage), tokens: tokensOf(usage), split: splitTok(usage) };
 }
@@ -399,10 +386,10 @@ function transcriptDrops(events: StoredEvent[]): {
       losing.add(agent);
       continue;
     }
-    const held = recordCount(e.payload);
+    const all = recordsOf(e.payload);
+    const held = all.length;
     const room = TRANSCRIPT_RECORDS_PER_AGENT - records;
     if (held > room) {
-      const all = recordsOf(e.payload);
       const cut = all.length - room;
       trimmed.set(e, withRecords(e, [...all.slice(0, cut).filter(isAnchor), ...all.slice(cut)]));
       keptRecords.set(agent, TRANSCRIPT_RECORDS_PER_AGENT);

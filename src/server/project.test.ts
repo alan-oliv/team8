@@ -322,6 +322,25 @@ describe('project', () => {
     expect(named['other'].transcript.map((l) => l.text)).toEqual(['other one']);
   });
 
+  it('reads past a null record in a hand-edited row', () => {
+    const records = [null, 3, recordOf({ type: 'assistant', uuid: 'ok', timestamp: '2026-08-27T15:20:00.000Z', message: { content: [{ type: 'text', text: 'still here' }] } })];
+    const config: TeamConfig = {
+      name: 'session-null',
+      createdAt: 0,
+      leadAgentId: 'lead-1',
+      leadSessionId: 'lead-1',
+      members: [{ agentId: 'lead-1', name: 'solo', joinedAt: 0, tmuxPaneId: '', subscriptions: [] }],
+    };
+    const log: StoredEvent[] = [
+      { seq: 1, ts: 0, kind: 'roster', payload: { config, sidecars: [] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } },
+    ];
+    const solo = project(log, false).agents.find((a) => a.name === 'solo')!;
+    expect(solo.transcript.map((l) => l.text)).toEqual(['still here']);
+    expect(transcriptHistory(log, 'solo').map((l) => l.text)).toEqual(['still here']);
+    expect(transcriptLineText(log, 'solo', 'ok#0')).toBe('still here');
+  });
+
   // The 200 KB guard above uses one 74-char synthetic line per record, so it
   // cannot see D1: the frame is dominated by the few very long lines, not by
   // the many average ones. Measured over real transcripts: p50 163 chars,

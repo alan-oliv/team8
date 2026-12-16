@@ -1207,6 +1207,29 @@ describe('the record format stamp', () => {
     }
   });
 
+  it('loads, trims and replays a stamped row that holds malformed records', () => {
+    const file = logPathFor(dbPath, TEAM);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const ok = { id: 'ok', role: 'user', parts: [] };
+    const full = Array.from({ length: TRANSCRIPT_RECORDS_PER_AGENT }, (_, i) => ({ id: `n${i}`, role: 'user', parts: [] }));
+    const totals = { costUsd: 1, tokens: 1 };
+    writeFileSync(
+      file,
+      row(1, 'transcript', { agent: 'team-lead', records: [null, 3, ok] }, { v: RECORD_FORMAT }) +
+        row(2, 'transcript', { agent: 'team-lead', records: [null, 3, ok] }, { v: RECORD_FORMAT }) +
+        row(3, 'transcript', { agent: 'team-lead', records: full, totals }, { v: RECORD_FORMAT }),
+    );
+    const store = openStore(dbPath, TEAM);
+    try {
+      for (let i = 0; i < PRUNE_EVERY; i++) store.append('hook', { event: 'x' }, 'team-lead');
+      const kept = store.replay().filter((e) => e.kind === 'transcript');
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.at(-1)!.payload).toMatchObject({ records: full });
+    } finally {
+      store.close();
+    }
+  });
+
   it('stamps the rows it writes, so they survive a reopen', () => {
     const first = openStore(dbPath, TEAM);
     first.append('transcript', { agent: 'team-lead', records: [{ id: 'a', role: 'user', parts: [] }] }, 'team-lead');

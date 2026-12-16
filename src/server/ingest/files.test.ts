@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openStore, type Store, type StoredEvent } from '../store';
+import { logPathFor, openStore, RECORD_FORMAT, type Store, type StoredEvent } from '../store';
 import type { InboxEntry } from '../../shared/mailbox';
 import {
   startFileIngest,
@@ -339,11 +339,11 @@ describe('a message the recipient has drained', () => {
   });
 });
 
-// transcript.ts derives a Diff from an Edit/Write tool_use's own input rather
-// than shelling to git, so the ingest side of that feature is just this: the
-// raw record must reach the store with old_string/new_string untouched. No
-// admission or attribution logic here is diff-specific.
-describe('an Edit tool_use reaches the store with its old_string/new_string intact', () => {
+// transcript.ts derives a Diff from a call's own edits rather than shelling to
+// git, so the ingest side of that feature is just this: the record must reach
+// the store with the edit's before and after strings untouched. No admission or
+// attribution logic here is diff-specific.
+describe("an Edit reaches the store with its edit's strings intact", () => {
   const CHARLIE = path.join('subagents', 'agent-aprobe-charlie-12ee4cb1ed35cf7c.jsonl');
 
   async function sweep(): Promise<StoredEvent[]> {
@@ -357,7 +357,7 @@ describe('an Edit tool_use reaches the store with its old_string/new_string inta
     return store.replay();
   }
 
-  it('stores the tool_use input verbatim, unmodified by ingest', async () => {
+  it("stores the Edit's strings verbatim, unmodified by ingest", async () => {
     await layout();
     const record = {
       type: 'assistant',
@@ -2747,5 +2747,65 @@ describe('tail states across ingests', () => {
     await second.sweep();
     second.close();
     expect(of(store.replay(), 'transcript').map((e) => e.agent)).toContain('later');
+  });
+});
+
+// A log written before the record format stamp holds Claude's own lines. Those
+// rows are dropped on load, and the boot sweep's re-read of the session files is
+// what puts the transcript back, in the console's own shape.
+describe('an old log', () => {
+  it("drops the unstamped transcript rows and rebuilds the lead's from its file", async () => {
+    await layout();
+    const leadTranscript = path.join(paths.projects, SLUG, `${LEAD_SESSION}.jsonl`);
+    const lines = [
+      { type: 'user', uuid: 'u1', timestamp: '2026-08-27T15:20:00.000Z', message: { role: 'user', content: 'go' } },
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        timestamp: '2026-08-27T15:20:05.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      },
+    ];
+    await fs.writeFile(leadTranscript, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+    store.close();
+    const dbPath = path.join(home, 'events.db');
+    const log = logPathFor(dbPath, TEAM);
+    await fs.mkdir(path.dirname(log), { recursive: true });
+    const old = { agent: 'team-lead', records: [{ type: 'user', uuid: 'old', message: { content: 'stale' } }] };
+    await fs.writeFile(log, `${JSON.stringify({ seq: 1, ts: 1, kind: 'transcript', agent: 'team-lead', payload: old, team: TEAM })}\n`);
+    store = openStore(dbPath, TEAM);
+
+    const ingest = startFileIngest(store, {
+      paths,
+      teamName: TEAM,
+      leadSessionId: LEAD_SESSION,
+      leadName: 'team-lead',
+      sweepIntervalMs: 0,
+      tailPollMs: 0,
+    });
+    try {
+      await ingest.sweep();
+    } finally {
+      ingest.close();
+    }
+
+    const lead = of(store.replay(), 'transcript')
+      .map((e) => e.payload as TranscriptPayload)
+      .filter((p) => p.agent === 'team-lead')
+      .flatMap((p) => p.records);
+    expect(lead.map((r) => [r.id, r.role])).toEqual([
+      ['u1', 'user'],
+      ['a1', 'assistant'],
+    ]);
+
+    store.close();
+    const onDisk = (await fs.readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { kind: string; v?: unknown });
+    expect(onDisk.some((r) => r.kind === 'transcript')).toBe(true);
+    expect(onDisk.filter((r) => r.kind === 'transcript').every((r) => r.v === RECORD_FORMAT)).toBe(true);
+    store = openStore(dbPath, TEAM);
   });
 });

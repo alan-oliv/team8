@@ -620,6 +620,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     disowned.add(transcript);
     dropPending(transcript);
     usageLedger.delete(transcript);
+    readers.delete(transcript);
     for (const files of ledgerFiles.values()) files.delete(transcript);
     for (const files of transcriptPaths.values()) files.delete(transcript);
   };

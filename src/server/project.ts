@@ -102,6 +102,24 @@ export interface TranscriptPayload {
    */
   mtimeMs?: number;
 }
+
+/**
+ * The records of a transcript row a reader can use. The ingest's reader only
+ * ever writes whole records, but the log is a plain text file an operator can
+ * hand-edit, and one corrupt record must cost only itself: a null or a
+ * primitive throws on the first field read, and as a `WeakMap` key, so it would
+ * take the store's load or every later publish down with it — `flush()`
+ * swallows the throw and the SSE just stops sending.
+ */
+export function recordsOf(payload: unknown): SessionRecord[] {
+  const recs =
+    payload && typeof payload === 'object' ? (payload as { records?: unknown }).records : undefined;
+  if (!Array.isArray(recs)) return [];
+  return recs.filter(
+    (r): r is SessionRecord => r !== null && typeof r === 'object' && Array.isArray((r as SessionRecord).parts),
+  );
+}
+
 export interface TaskPayload {
   id: string;
   subject: string;
@@ -172,18 +190,6 @@ function lastAssistantModel(records: SessionRecord[]): string | undefined {
 }
 
 /**
- * `WeakMap.set` throws on a primitive key, so a record that is not an object
- * would take the whole publish down — and with it every later one, since
- * `flush()` swallows the throw and the SSE just stops sending. The ingest's
- * reader keeps such rows out of the store, but the log is a plain text file an
- * operator can hand-edit, and one corrupt row must cost only its own lines.
- * The derivations are pure, so skipping the memo costs nothing but repeat work.
- */
-function memoisable(rec: SessionRecord): boolean {
-  return rec !== null && typeof rec === 'object';
-}
-
-/**
  * `toTranscriptLines` and `currentToolOf` are pure functions of one record
  * (plus, for the former, the agent it is being read for — see below), and
  * `store.replay()` hands back the SAME record objects on every publish — it
@@ -225,7 +231,6 @@ function waitingLine(card: NeedsYouItem, ts: number): TranscriptLine {
 }
 
 function linesOf(rec: SessionRecord, agent: string): TranscriptLine[] {
-  if (!memoisable(rec)) return toTranscriptLines(rec, agent);
   const byAgent = lineMemo.get(rec) ?? new Map<string, TranscriptLine[]>();
   let lines = byAgent.get(agent);
   if (!lines) {
@@ -241,7 +246,6 @@ function linesOf(rec: SessionRecord, agent: string): TranscriptLine[] {
 const NO_TOOL = Symbol('no tool');
 const toolMemo = new WeakMap<SessionRecord, string | typeof NO_TOOL>();
 function toolOf(rec: SessionRecord): string | undefined {
-  if (!memoisable(rec)) return currentToolOf(rec);
   const hit = toolMemo.get(rec);
   if (hit !== undefined) return hit === NO_TOOL ? undefined : hit;
   const tool = currentToolOf(rec);
@@ -257,7 +261,6 @@ function toolOf(rec: SessionRecord): string | undefined {
  */
 const spawnMemo = new WeakMap<SessionRecord, SpawnEvent[]>();
 function spawnEventsFor(rec: SessionRecord): SpawnEvent[] {
-  if (!memoisable(rec)) return spawnEventsOf(rec);
   let events = spawnMemo.get(rec);
   if (events === undefined) {
     events = spawnEventsOf(rec);
@@ -287,7 +290,7 @@ export function transcriptHistory(events: StoredEvent[], agent: string): Transcr
       records.length = 0;
       seen.clear();
     }
-    for (const rec of p.records) {
+    for (const rec of recordsOf(p)) {
       const key = rec.id;
       if (key && seen.has(key)) continue;
       if (key) seen.add(key);
@@ -329,7 +332,7 @@ export function transcriptLineText(
     if (ev.kind !== 'transcript') continue;
     const p = ev.payload as TranscriptPayload;
     if (p.agent !== agent) continue;
-    for (const rec of p.records) {
+    for (const rec of recordsOf(p)) {
       if (rec.id !== recordId) continue;
       return fullLineText(rec, index);
     }
@@ -416,7 +419,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
         const list = records.get(p.agent) ?? [];
         const seen = seenRecords.get(p.agent) ?? new Set<string>();
         const spawns = spawnFolds.get(p.agent) ?? emptySubagentFold();
-        for (const rec of p.records) {
+        for (const rec of recordsOf(p)) {
           // The 5s reconciliation sweep deliberately re-reads files, so the same
           // record can arrive twice; the record id is the dedupe key.
           const key = rec.id;

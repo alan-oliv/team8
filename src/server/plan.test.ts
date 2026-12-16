@@ -115,6 +115,13 @@ describe('planPathOf', () => {
     expect(planPathOf(events, 'team-lead')).toBeUndefined();
   });
 
+  it('reads past a malformed record in a hand-edited row', () => {
+    const event = toolCall('team-lead', 'Write', '/r/docs/team8/plans/a.md', 1);
+    const payload = event.payload as { records: unknown[] };
+    payload.records = [null, 3, ...payload.records];
+    expect(planPathOf([event], 'team-lead')).toBe('/r/docs/team8/plans/a.md');
+  });
+
   it('does not take an Edit that carries only a file path as the plan write', () => {
     const rec = recordOf({
       type: 'assistant',
