@@ -124,6 +124,34 @@ describe('project', () => {
     expect(state.totalTokens).toBe(118353);
   });
 
+  describe('Claude Code’s billed total', () => {
+    const withBilled = (totalCostUsd: number, agent = 'team-lead') => {
+      const events = buildLog();
+      events.push({ seq: events.length + 1, ts: 1787843500000, kind: 'statusline', agent, payload: { totalCostUsd } });
+      return project(events, false);
+    };
+
+    it('is absent when no status line carried a cost, and the total is the transcripts', () => {
+      expect(state.unrecordedCostUsd).toBeUndefined();
+    });
+
+    it('becomes the session total, with the part no transcript records named', () => {
+      const billed = withBilled(state.totalCostUsd + 0.51);
+      expect(billed.totalCostUsd).toBeCloseTo(state.totalCostUsd + 0.51, 9);
+      expect(billed.unrecordedCostUsd).toBeCloseTo(0.51, 9);
+    });
+
+    it('never pulls the total below the transcripts, as a lagging or restarted counter would', () => {
+      const behind = withBilled(state.totalCostUsd - 0.3);
+      expect(behind.totalCostUsd).toBeCloseTo(state.totalCostUsd, 9);
+      expect(behind.unrecordedCostUsd).toBe(0);
+    });
+
+    it('takes only the lead’s status line', () => {
+      expect(withBilled(state.totalCostUsd + 5, 'probe-alpha').unrecordedCostUsd).toBeUndefined();
+    });
+  });
+
   it('prefers substatus tokenCount and falls back to transcript occupancy', () => {
     expect(byName['probe-charlie'].contextTokens).toBe(23639);
     expect(byName['probe-alpha'].contextTokens).toBe(

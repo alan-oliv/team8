@@ -105,9 +105,11 @@ export interface UsageSoloProps {
  * Sub-agents mode's body of the usage view (canvas study 8): the team ledger
  * adapted to one parent and its Task calls. Rows are calls, not members, and
  * the lever is what each call returned against what it spent, since only the
- * `⎿` summary ever reaches the parent's context. The session-spend tile is the
- * status bar's own `totalCostUsd`; every other dollar is `agent.costUsd` or a
- * call's digest through `subagentSpendUsd`, the figures the trace draws.
+ * `⎿` summary ever reaches the parent's context. The session-spend tile is
+ * `totalCostUsd`, Claude Code's billed total when its status line carried one;
+ * every other dollar is `agent.costUsd`, a call's digest through
+ * `subagentSpendUsd` (the figures the trace draws), or `unrecordedCostUsd`, the
+ * ledger row that makes the parts add up to the tile.
  */
 export function UsageSolo({ state, now, onOpenCall }: UsageSoloProps) {
   const lead: Agent | undefined = state.agents.find((a) => a.isLead) ?? state.agents[0];
@@ -122,7 +124,8 @@ export function UsageSolo({ state, now, onOpenCall }: UsageSoloProps) {
   const shown = calls.reduce((n, s) => n + estimatedTokens(s.returnedSummary), 0);
   const measured = calls.every((s) => s.costUsd !== undefined);
   const tools = calls.reduce((n, s) => n + (s.toolCalls ?? 0), 0);
-  const total = lead.costUsd + subSpend;
+  const unrecorded = state.unrecordedCostUsd ?? 0;
+  const total = lead.costUsd + subSpend + unrecorded;
   // The turn, as the bar's `working · 4m 08s` reads it, not the session.
   const leadTime = formatElapsed(now - (lead.turnStartedAt ?? lead.startedAt));
 
@@ -141,7 +144,9 @@ export function UsageSolo({ state, now, onOpenCall }: UsageSoloProps) {
           testId="usage-solo-spend"
           label="session spend"
           value={formatCost(state.totalCostUsd)}
-          note="parent turn plus every Task call, at list price"
+          note={state.unrecordedCostUsd === undefined
+            ? 'from the transcripts: parent turn plus every Task call, at list price'
+            : 'billed by Claude Code, the figure its status line shows'}
         />
         <Tile
           testId="usage-solo-sub"
@@ -256,6 +261,16 @@ export function UsageSolo({ state, now, onOpenCall }: UsageSoloProps) {
             </div>
           );
         })}
+        {unrecorded >= 0.005 && (
+          <div data-testid="usage-solo-unrecorded" style={{ ...ROW, borderTop: '1px solid var(--color-neutral-900)', fontSize: '11.5px' }}>
+            <span style={{ ...COL.call, color: 'var(--color-neutral-400)' }}>not in any transcript</span>
+            <span style={{ ...COL.type, color: 'var(--color-neutral-500)' }}>recaps, background calls</span>
+            <span style={{ flex: 1 }} />
+            <span data-testid="usage-solo-unrecorded-cost" style={{ ...COL.cost, flex: 'none', fontWeight: 500, color: 'var(--color-text)' }}>
+              {formatCost(unrecorded)}
+            </span>
+          </div>
+        )}
         <div style={{ ...ROW, padding: '9px 12px', background: 'var(--term)', borderTop: '1px solid var(--color-neutral-900)', fontSize: '11px' }}>
           <span style={{ ...COL.call, width: '256px', color: 'var(--color-neutral-600)' }}>{`1 parent · ${calls.length} Task call${calls.length === 1 ? '' : 's'}`}</span>
           <span style={COL.model} />

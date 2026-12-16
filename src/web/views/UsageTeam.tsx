@@ -740,6 +740,10 @@ export function UsageTeam({ state, now, focused, onFocus, spendSamples }: UsageT
             taskCalls.length > 0 && taskCallsMeasured
               ? ` · incl. ${formatCost(taskCallSpend)} in ${taskCalls.length} Task call${taskCalls.length === 1 ? '' : 's'}`
               : ''
+          }${
+            (state.unrecordedCostUsd ?? 0) >= 0.005
+              ? ` · ${formatCost(state.unrecordedCostUsd ?? 0)} not in any transcript`
+              : ''
           }`}
         />
         <Tile

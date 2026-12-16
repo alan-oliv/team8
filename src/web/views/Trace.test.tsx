@@ -115,6 +115,8 @@ describe('Trace header strip', () => {
   it('prices the spend from each call’s own cost when its digest carries one', () => {
     renderTrace({ subagents: [subagent({ tokens: 4_400, costUsd: 2.72 })] });
     expect(screen.getByTestId('trace-spend').textContent).toBe(formatCost(2.72));
+    // Only the subagents: the session's total is the usage view's, so the label says whose spend this is.
+    expect(screen.getByTestId('trace-header').textContent).toContain('SUBAGENT SPEND');
   });
 });
 

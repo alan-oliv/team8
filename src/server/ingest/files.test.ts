@@ -37,6 +37,7 @@ beforeEach(async () => {
     teams: path.join(home, 'teams'),
     tasks: path.join(home, 'tasks'),
     sessions: path.join(home, 'sessions'),
+    statusLines: path.join(home, 'session-deck', 'status'),
   };
   for (const p of Object.values(paths)) await fs.mkdir(p, { recursive: true });
   store = openStore(path.join(home, 'events.db'));
@@ -417,6 +418,7 @@ describe('startFileIngest with roots that do not exist', () => {
       teams: path.join(bare, 'teams'),
       tasks: path.join(bare, 'tasks'),
       sessions: path.join(bare, 'sessions'),
+      statusLines: path.join(bare, 'session-deck', 'status'),
     };
     const ingest = startFileIngest(store, { paths: missing, sweepIntervalMs: 0 });
     try {
@@ -1937,6 +1939,28 @@ describe("the lead session's own file", () => {
       .filter((p) => p.sessionName);
     expect(named.at(-1)?.sessionName).toBe('agents-team-design-3');
     expect(project(store.replay(), false).sessionName).toBe('agents-team-design-3');
+  });
+
+  it("takes Claude Code's billed total from Session Deck's saved status line", async () => {
+    await layout();
+    await fs.writeFile(
+      path.join(paths.statusLines, `${LEAD_SESSION}.json`),
+      JSON.stringify({ session_id: LEAD_SESSION, cost: { total_cost_usd: 99 } }),
+    );
+    await fs.writeFile(
+      path.join(paths.statusLines, 'someone-else.json'),
+      JSON.stringify({ session_id: 'someone-else', cost: { total_cost_usd: 500 } }),
+    );
+    const ingest = startFileIngest(store, { paths, sweepIntervalMs: 0, leadSessionId: LEAD_SESSION });
+    try {
+      await settle();
+      await ingest.sweep();
+    } finally {
+      ingest.close();
+    }
+    const state = project(store.replay(), false);
+    expect(state.totalCostUsd).toBe(99);
+    expect(state.unrecordedCostUsd).toBeGreaterThan(0);
   });
 
   it('ignores a session file belonging to another session', async () => {

@@ -349,6 +349,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
   let branch: string | undefined;
   let sessionName: string | undefined;
   let rateLimits: RateLimits | undefined;
+  const billedCostUsd = new Map<string, number>();
 
   const records = new Map<string, TranscriptRecord[]>();
   const seenRecords = new Map<string, Set<string>>();
@@ -509,6 +510,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
       }
       case 'statusline': {
         const p = ev.payload as StatuslinePayload;
+        if (p.totalCostUsd !== undefined && ev.agent) billedCostUsd.set(ev.agent, p.totalCostUsd);
         if (p.branch) branch = p.branch;
         if (p.sessionName) sessionName = p.sessionName;
         if (p.fiveHourPct !== undefined || p.sevenDayPct !== undefined) {
@@ -740,6 +742,16 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
 
   const leadMember = config?.members.find((m) => m.agentId === config.leadAgentId) ?? config?.members[0];
 
+  const transcriptCostUsd = agents.reduce((sum, a) => sum + a.costUsd, 0) + taskCallCostUsd;
+  // Claude Code's own counter also bills calls no transcript records (recaps,
+  // background summaries), so it is the figure its status line shows. It can
+  // sit below the transcripts for the moment between a call landing and the
+  // status line catching up, so the transcripts are its floor.
+  // shortcut: a resumed process restarts that counter, so its side calls go
+  // uncounted until they outgrow the history; read the counter per process if that matters.
+  const billed = billedCostUsd.get(agents.find((a) => a.isLead)?.name ?? '');
+  const totalCostUsd = billed === undefined ? transcriptCostUsd : Math.max(billed, transcriptCostUsd);
+
   return {
     teamName: config?.name ?? '',
     sessionName,
@@ -750,7 +762,8 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
     // — the alternative is an elapsed measured from the epoch.
     startedAt: config?.createdAt ?? agents.find((a) => a.isLead)?.startedAt ?? 0,
     totalTokens: totalTokens + taskCallTokens,
-    totalCostUsd: agents.reduce((sum, a) => sum + a.costUsd, 0) + taskCallCostUsd,
+    totalCostUsd,
+    ...(billed !== undefined ? { unrecordedCostUsd: totalCostUsd - transcriptCostUsd } : {}),
     rateLimits,
     agents,
     tasks,

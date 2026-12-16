@@ -66,6 +66,8 @@ export interface IngestPaths {
   teams: string;
   tasks: string;
   sessions: string;
+  /** Session Deck's saved status-line input, one `<sessionId>.json` per session. */
+  statusLines: string;
 }
 
 export interface IngestConfig {
@@ -1062,6 +1064,20 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     store.append('statusline', { branch, sessionName: ours ? sessionName : undefined }, leadName);
   };
 
+  // Where Session Deck owns the statusLine key, the console's own statusline
+  // hook never fires, so this saved copy is the only way Claude Code's billed
+  // total reaches the console.
+  let lastBilled: number | undefined;
+  const handleStatusLine = async (file: string) => {
+    if (!chain.has(path.basename(file, '.json'))) return;
+    const doc = await readJsonSafe<{ cost?: { total_cost_usd?: unknown } }>(file);
+    const totalCostUsd = doc?.cost?.total_cost_usd;
+    // Rewritten on every status-line refresh; only a new total is news.
+    if (typeof totalCostUsd !== 'number' || totalCostUsd === lastBilled) return;
+    lastBilled = totalCostUsd;
+    store.append('statusline', { totalCostUsd }, leadName);
+  };
+
   /**
    * A run's two files, whichever arrived. Held rather than dropped when the
    * lead session is not known yet: the sweep's mtime gate would never offer the
@@ -1099,6 +1115,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     }
     else if (root === paths.tasks) await handleTaskJson(file);
     else if (root === paths.sessions) await handleSessionJson(file);
+    else if (root === paths.statusLines) await handleStatusLine(file);
   };
 
   const transcripts = watchAppendOnly(paths.projects, (file, lines, fromStart, mtimeMs) => {
@@ -1238,7 +1255,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   const sweep = async (): Promise<void> => {
     const bootSweep = !swept;
     swept = true;
-    for (const root of [paths.teams, paths.projects, paths.tasks, paths.sessions]) {
+    for (const root of [paths.teams, paths.projects, paths.tasks, paths.sessions, paths.statusLines]) {
       // Transcripts are drained after the walk, OLDEST mtime first. Two runs of
       // one name land under one agent, and the fold takes the last record's
       // currentTool and the last assistant row's error — so a dead run read
@@ -1289,6 +1306,9 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     }),
     watchJsonTree(paths.sessions, (file) => {
       void settle(file)(handleSessionJson(file));
+    }),
+    watchJsonTree(paths.statusLines, (file) => {
+      void settle(file)(handleStatusLine(file));
     }),
   ];
 

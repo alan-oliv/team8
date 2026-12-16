@@ -90,6 +90,32 @@ describe('UsageSolo — tiles', () => {
   });
 });
 
+describe('UsageSolo — Claude Code’s billed total', () => {
+  const billed = (): TeamState => {
+    const base = soloState();
+    return { ...base, totalCostUsd: base.totalCostUsd + 0.51, unrecordedCostUsd: 0.51 };
+  };
+
+  it('says the session spend is what Claude Code billed', () => {
+    renderSolo(billed());
+    expect(screen.getByTestId('usage-solo-spend-note').textContent).toContain('billed by Claude Code');
+  });
+
+  it('adds a ledger row for what no transcript records, so the ledger sums to the session spend', () => {
+    const { state } = renderSolo(billed());
+    expect(screen.getByTestId('usage-solo-unrecorded').textContent).toContain('not in any transcript');
+    expect(screen.getByTestId('usage-solo-unrecorded-cost').textContent).toBe(formatCost(0.51));
+    expect(screen.getByTestId('usage-solo-foot-cost').textContent).toBe(formatCost(state.totalCostUsd));
+    expect(screen.getByTestId('usage-solo-spend-value').textContent).toBe(formatCost(state.totalCostUsd));
+  });
+
+  it('says a total summed from the transcripts is one, and draws no such row', () => {
+    renderSolo();
+    expect(screen.getByTestId('usage-solo-spend-note').textContent).toContain('from the transcripts');
+    expect(screen.queryByTestId('usage-solo-unrecorded')).toBeNull();
+  });
+});
+
 describe('UsageSolo — where the tokens go', () => {
   it('draws one window per call after the parent, with the four classes where a split is recorded', () => {
     renderSolo();

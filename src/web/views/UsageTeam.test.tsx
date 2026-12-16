@@ -40,6 +40,11 @@ describe('UsageTeam — reconciliation', () => {
     expect(screen.getByTestId('usage-cost-value').textContent).toBe(formatCost(truth));
     expect(screen.getByTestId('usage-foot-cost').textContent).toBe(formatCost(truth));
   });
+
+  it('names the part of a billed session cost that no transcript records', () => {
+    renderUsage(vi.fn(), { state: { ...sampleTeamState(), unrecordedCostUsd: 0.51 } });
+    expect(screen.getByTestId('usage-cost-note').textContent).toContain(`${formatCost(0.51)} not in any transcript`);
+  });
 });
 
 describe('UsageTeam — tiles', () => {

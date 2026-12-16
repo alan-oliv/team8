@@ -380,7 +380,13 @@ export interface TeamState {
   folder?: string;
   startedAt: number;
   totalTokens: number;
+  /** Claude Code's own billed total when its status line has carried one, else the transcripts' sum. */
   totalCostUsd: number;
+  /**
+   * The part of `totalCostUsd` no transcript records: Claude Code's side calls
+   * (recaps, background summaries). Present only when the total is the billed one.
+   */
+  unrecordedCostUsd?: number;
   rateLimits?: RateLimits;
   agents: Agent[];
   tasks: Task[];
