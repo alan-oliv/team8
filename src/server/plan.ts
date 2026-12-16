@@ -1,6 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
 import type { PlanProgress } from '../shared/domain';
-import { recordOf } from '../shared/providers/claude';
 import type { SessionRecord } from '../shared/record';
 import type { TranscriptPayload } from './project';
 import type { StoredEvent } from './store';
@@ -31,7 +30,7 @@ export function planPathOf(events: StoredEvent[], lead: string): string | undefi
     if (ev.kind !== 'transcript') continue;
     const payload = ev.payload as TranscriptPayload;
     if (payload.agent !== lead) continue;
-    for (const rec of payload.records) found = planWriteOf(recordOf(rec)) ?? found;
+    for (const rec of payload.records) found = planWriteOf(rec) ?? found;
   }
   return found;
 }

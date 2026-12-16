@@ -16,6 +16,7 @@ import { dedupeUsage, tokensOf, totalCost, usageRecordsOf } from '../../shared/u
 import { splitTok } from '../../shared/cost';
 import { buildRoster } from '../../shared/roster';
 import { recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
+import type { ToolCallPart } from '../../shared/record';
 import { toTranscriptLines } from '../../shared/transcript';
 import { project } from '../project';
 import { foldWorkflows } from '../workflow';
@@ -380,18 +381,15 @@ describe('an Edit tool_use reaches the store with its old_string/new_string inta
       .map((e) => e.payload as TranscriptPayload)
       .filter((p) => p.agent === 'probe-charlie')
       .flatMap((p) => p.records)
-      .find((r) => r.uuid === 'edit-1');
+      .find((r) => r.id === 'edit-1');
 
     expect(stored).toBeDefined();
-    const content = stored!.message!.content as Array<{ input?: Record<string, unknown> }>;
-    expect(content[0].input).toEqual({
-      file_path: '/repo/a.ts',
-      old_string: 'const x = 1;',
-      new_string: 'const x = 2;',
-    });
+    expect((stored!.parts[0] as ToolCallPart).edits).toEqual([
+      { path: '/repo/a.ts', before: 'const x = 1;', after: 'const x = 2;' },
+    ]);
 
     // And the whole point: toTranscriptLines can now build a real Diff from it.
-    const line = toTranscriptLines(recordOf(stored!), 'probe-charlie')[0];
+    const line = toTranscriptLines(stored!, 'probe-charlie')[0];
     expect(line.diff).toEqual({
       path: '/repo/a.ts',
       added: 1,
@@ -459,7 +457,7 @@ describe('startFileIngest', () => {
     const tp = transcripts[0].payload as TranscriptPayload;
     expect(tp.agent).toBe('probe-charlie');
     expect(tp.records).toHaveLength(21);
-    expect(tp.records[0].uuid).toBe('11e6d4d8-e189-4e20-af44-164cbfed2cfa');
+    expect(tp.records[0].id).toBe('11e6d4d8-e189-4e20-af44-164cbfed2cfa');
 
     const task = of(events, 'task').at(-1)!.payload as TaskPayload;
     expect(task.id).toBe('1');
@@ -582,7 +580,7 @@ describe('startFileIngest', () => {
           .find((p) => p.agent === 'probe-bravo');
         return found;
       });
-      expect(hit.records[0].uuid).toBe('live-uuid');
+      expect(hit.records[0].id).toBe('live-uuid');
     } finally {
       ingest.close();
     }
@@ -714,16 +712,16 @@ describe('transcript latency', () => {
     try {
       await write(leadTranscript(), 'poll-1');
       await ingest.sweep(); // discovery, as at boot: registers the lead's transcript
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['poll-1']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['poll-1']);
 
       await write(leadTranscript(), 'poll-2');
       // The next sweep is a minute away and there is no watcher, so only the
       // tail poll can land this.
       const hit = await waitFor(
-        () => recordsFor('team-lead').find((r) => r.uuid === 'poll-2'),
+        () => recordsFor('team-lead').find((r) => r.id === 'poll-2'),
         3000,
       );
-      expect(hit.uuid).toBe('poll-2');
+      expect(hit.id).toBe('poll-2');
     } finally {
       ingest.close();
     }
@@ -740,7 +738,7 @@ describe('transcript latency', () => {
       await write(charlieTranscript(), 'hook-1');
       await ingest.drainAgent('probe-charlie');
       expect(recordsFor('probe-charlie')).toHaveLength(before + 1);
-      expect(recordsFor('probe-charlie').at(-1)!.uuid).toBe('hook-1');
+      expect(recordsFor('probe-charlie').at(-1)!.id).toBe('hook-1');
     } finally {
       ingest.close();
     }
@@ -775,11 +773,11 @@ describe('transcript latency', () => {
     try {
       await write(leadTranscript(), 'lead-1');
       await ingest.sweep();
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['lead-1']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['lead-1']);
 
       await write(leadTranscript(), 'lead-2', 'user');
       await ingest.drainAgent('team-lead');
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['lead-1', 'lead-2']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['lead-1', 'lead-2']);
     } finally {
       ingest.close();
     }
@@ -817,7 +815,7 @@ describe('transcript latency', () => {
       await waitFor(() => (recordsFor('team-lead').length >= total ? true : undefined));
       await settle();
 
-      const uuids = recordsFor('team-lead').map((r) => r.uuid);
+      const uuids = recordsFor('team-lead').map((r) => r.id);
       expect(new Set(uuids).size).toBe(total);
       expect(uuids).toHaveLength(total);
     } finally {
@@ -844,7 +842,7 @@ describe('transcript latency', () => {
     const ingest = await startWithoutFsWatch({ sweepIntervalMs: 50, tailPollMs: 50 });
     try {
       await write(leadTranscript(), 'before-close');
-      await waitFor(() => recordsFor('team-lead').find((r) => r.uuid === 'before-close'), 3000);
+      await waitFor(() => recordsFor('team-lead').find((r) => r.id === 'before-close'), 3000);
     } finally {
       ingest.close();
     }
@@ -910,7 +908,7 @@ describe('transcript batching', () => {
     expect(payloads.map((p) => p.fromStart === true)).toEqual([true, false, false]);
     expect(payloads.map((p) => p.totals !== undefined)).toEqual([false, false, true]);
     // Reassembled, the batches are the file, in file order.
-    expect(payloads.flatMap((p) => p.records.map((r) => r.uuid))).toEqual(records.map((r) => r.uuid));
+    expect(payloads.flatMap((p) => p.records.map((r) => r.id))).toEqual(records.map((r) => r.uuid));
 
     const expected = dedupeUsage(usageRecordsOf(records.map(recordOf)));
     expect(payloads.at(-1)!.totals!.costUsd).toBeCloseTo(totalCost(expected), 12);
@@ -2716,7 +2714,7 @@ describe('tail states across ingests', () => {
       .map((e) => e.payload as TranscriptPayload)
       .filter((p) => p.totals)
       .at(-1)!;
-    expect(last.records.map((r) => r.uuid)).toEqual(['rec-3']);
+    expect(last.records.map((r) => r.id)).toEqual(['rec-3']);
     expect(last.totals!.tokens).toBe(4500);
   });
 

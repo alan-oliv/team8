@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Store } from '../store';
-import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
+import { createReader, type RecordReader } from '../../shared/providers/claude';
 import {
   emptyWorkflowUsageFold,
   workflowAgentIdOf,
@@ -90,6 +90,7 @@ export function createWorkflowUsageIngest(
   // bytes whether or not the scope is known yet, so holding the FOLD is what
   // makes a late-resolving session cost nothing instead of losing a whole run.
   const runs = new Map<string, { sessionId: string; fold: WorkflowUsageFold }>();
+  const readers = new Map<string, RecordReader>();
 
   const publish = (runId: string): void => {
     const held = runs.get(runId);
@@ -105,11 +106,13 @@ export function createWorkflowUsageIngest(
     handle(file, lines, fromStart) {
       const claim = workflowAgentClaimOf(file);
       if (!claim) return false;
-      const records: TranscriptRecord[] = [];
-      for (const line of lines) {
-        const rec = parseLine(line);
-        if (rec) records.push(rec);
+      if (fromStart) readers.delete(file);
+      let reader = readers.get(file);
+      if (!reader) {
+        reader = createReader();
+        readers.set(file, reader);
       }
+      const records = reader.read(lines);
       if (records.length === 0) return true;
 
       let held = runs.get(claim.runId);
@@ -121,7 +124,7 @@ export function createWorkflowUsageIngest(
       // zero says nothing about its siblings', and clearing the run would drop
       // every other agent's turns on any re-read.
       if (fromStart) held.fold.agents.delete(claim.agentId);
-      foldWorkflowAgentRecords(held.fold, claim.agentId, records.map(recordOf));
+      foldWorkflowAgentRecords(held.fold, claim.agentId, records);
       publish(claim.runId);
       return true;
     },

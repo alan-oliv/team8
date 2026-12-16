@@ -40,7 +40,7 @@ function toolCall(agent: string, name: string, filePath: string, seq: number): S
     payload: {
       agent,
       records: [
-        {
+        recordOf({
           type: 'assistant',
           uuid: `rec-${seq}`,
           message: {
@@ -49,7 +49,7 @@ function toolCall(agent: string, name: string, filePath: string, seq: number): S
               { type: 'tool_use', id: `toolu_${seq}`, name, input: { file_path: filePath, old_string: '', new_string: '', content: '' } },
             ],
           },
-        },
+        } as ClaudeLine),
       ],
     },
   };

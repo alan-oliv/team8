@@ -12,7 +12,8 @@ import {
   type SubagentFold,
 } from '../../shared/subagents';
 import { createWorkflowUsageIngest, workflowAgentClaimOf } from './workflow-agents';
-import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
+import { createReader, type RecordReader } from '../../shared/providers/claude';
+import type { SessionRecord } from '../../shared/record';
 import { tokensOf, totalCost, usageRecordsOf, type UsageRecord } from '../../shared/usage';
 import { splitTok } from '../../shared/cost';
 import type { TeamConfig, Sidecar } from '../../shared/roster';
@@ -494,7 +495,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   // teammate from an ordinary subagent until the sidecar arrives, so hold the
   // lines in a bounded buffer instead of guessing — and drop them outright once
   // a sidecar proves the agent is not a teammate.
-  const pending = new Map<string, { agent: string; records: TranscriptRecord[] }>();
+  const pending = new Map<string, { agent: string; records: SessionRecord[] }>();
   const PENDING_CAP = 500;
   let pendingRecords = 0;
   const dropPending = (file: string) => {
@@ -521,6 +522,18 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
    * than holding the records themselves, but it does grow with the session.
    */
   const usageLedger: UsageLedger = new Map(config.usage ?? []);
+  // One reader per session file: a provider whose lines depend on earlier ones
+  // keeps that state here. A read from byte zero starts a new one.
+  const readers = new Map<string, RecordReader>();
+  const readRecords = (file: string, lines: string[], fromStart: boolean): SessionRecord[] => {
+    if (fromStart) readers.delete(file);
+    let reader = readers.get(file);
+    if (!reader) {
+      reader = createReader();
+      readers.set(file, reader);
+    }
+    return reader.read(lines);
+  };
   // The transcript files this run has read for each agent. A CANDIDATE set:
   // which of them actually count is re-decided in totalsFor against the
   // leadSessionId of the moment, because a file read before config.json landed
@@ -530,9 +543,9 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   // Fed as lines are READ, not as they are stored, so nothing that drops records
   // downstream can discount an agent: PENDING_CAP truncates a late-sidecar
   // teammate's buffer, and the store bounds records per agent.
-  const noteUsage = (file: string, agent: string, records: TranscriptRecord[]) => {
+  const noteUsage = (file: string, agent: string, records: SessionRecord[]) => {
     const ledger = usageLedger.get(file) ?? new Map<string, UsageRecord>();
-    for (const u of usageRecordsOf(records.map(recordOf))) {
+    for (const u of usageRecordsOf(records)) {
       const best = ledger.get(u.messageId);
       if (!best || u.tokens.output > best.tokens.output) ledger.set(u.messageId, u);
     }
@@ -622,7 +635,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
    */
   const appendTranscript = (
     agent: string,
-    records: TranscriptRecord[],
+    records: SessionRecord[],
     fromStart: boolean,
     mtimeMs?: number,
   ) => {
@@ -659,16 +672,14 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
    * `read` is monotonic, so the inbox copy and this one converge on the same
    * message.
    */
-  const appendDrainedMail = (agent: string, records: TranscriptRecord[]) => {
+  const appendDrainedMail = (agent: string, records: SessionRecord[]) => {
     for (const rec of records) {
-      if (rec.type !== 'user') continue;
-      const content = rec.message?.content;
-      // A frame arrives as the whole user turn, so the content is a bare
-      // string; the array form is tool results, which never carries one.
-      if (typeof content !== 'string' || !content.includes('<teammate-message')) continue;
-      const deliveredAt = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-      if (Number.isNaN(deliveredAt)) continue;
-      store.append('mail', { source: 'transcript', to: agent, text: content, deliveredAt }, agent);
+      if (rec.role !== 'user' || rec.ts === undefined) continue;
+      // A frame arrives as the whole user turn, so it is the one delivered text
+      // part; a turn of tool results never carries one.
+      const part = rec.parts[0];
+      if (part?.kind !== 'text' || !part.delivered || !part.text.includes('<teammate-message')) continue;
+      store.append('mail', { source: 'transcript', to: agent, text: part.text, deliveredAt: rec.ts }, agent);
     }
   };
 
@@ -678,7 +689,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
    * through the log to draw twenty rows — so the fold is kept here and only its
    * result travels, last-wins per toolUseId.
    */
-  const appendSubagent = (transcript: string, records: TranscriptRecord[], fromStart = false) => {
+  const appendSubagent = (transcript: string, records: SessionRecord[], fromStart = false) => {
     const known = subagentOf.get(transcript);
     if (!known) return;
     let fold = subagentFolds.get(transcript);
@@ -686,7 +697,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       fold = emptySubagentFold();
       subagentFolds.set(transcript, fold);
     }
-    if (records.length > 0) foldSubagentRecords(fold, records.map(recordOf));
+    if (records.length > 0) foldSubagentRecords(fold, records);
     const payload: SubagentPayload = {
       toolUseId: known.toolUseId,
       agentId: known.agentId,
@@ -705,7 +716,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
 
   /**
    * Registers a subagent from its sidecar. `toolUseId` is what makes it
-   * placeable — it names the parent tool_use the tree hangs it off — so a
+   * placeable — it names the parent call the tree hangs it off — so a
    * sidecar without one describes something this console cannot draw and is
    * left alone.
    */
@@ -735,11 +746,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   };
 
   const handleSubagentLines = (transcript: string, lines: string[], fromStart: boolean) => {
-    const records: TranscriptRecord[] = [];
-    for (const l of lines) {
-      const rec = parseLine(l);
-      if (rec) records.push(rec);
-    }
+    const records = readRecords(transcript, lines, fromStart);
     if (records.length === 0) return;
     appendSubagent(transcript, records, fromStart);
   };
@@ -778,11 +785,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     const meta = sidecars.get(file);
     const agent = meta?.name ?? claim.agent;
     notePath(agent, file);
-    const records: TranscriptRecord[] = [];
-    for (const l of lines) {
-      const rec = parseLine(l);
-      if (rec) records.push(rec);
-    }
+    const records = readRecords(file, lines, fromStart);
     if (records.length === 0) return;
     noteUsage(file, agent, records);
 
@@ -798,7 +801,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       flushPending(agent, file);
       // A second file for one name must never clear the first: the fold's
       // `fromStart` clear is scoped to the AGENT, not to the file, so it would
-      // destroy the other run's stored history. The uuid dedupe and the store's
+      // destroy the other run's stored history. The id dedupe and the store's
       // per-agent record bound carry a re-read instead.
       appendTranscript(agent, records, fromStart && (ownedFiles.get(agent)?.size ?? 1) <= 1, mtimeMs);
       return;

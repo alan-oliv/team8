@@ -40,7 +40,7 @@ import {
   isPromptTurn,
   toolErrorsOf,
 } from '../shared/transcript';
-import { recordOf, type ClaudeLine as TranscriptRecord } from '../shared/providers/claude';
+import type { SessionRecord } from '../shared/record';
 import {
   mergeMail,
   parseInboxEntry,
@@ -89,7 +89,7 @@ export interface AgentUsageTotals {
 }
 export interface TranscriptPayload {
   agent: string;
-  records: TranscriptRecord[];
+  records: SessionRecord[];
   /** This batch begins at the transcript file's first byte — see watch/tail.ts. */
   fromStart?: boolean;
   /** Only on the LAST batch of a drain, so a partial read never publishes a partial total. */
@@ -163,10 +163,10 @@ export interface SubagentPayload {
   digest: SubagentDigest;
 }
 
-function lastAssistantModel(records: TranscriptRecord[]): string | undefined {
+function lastAssistantModel(records: SessionRecord[]): string | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
-    const m = records[i].message?.model;
-    if (records[i].type === 'assistant' && m) return m;
+    const m = records[i].model;
+    if (records[i].role === 'assistant' && m) return m;
   }
   return undefined;
 }
@@ -174,12 +174,12 @@ function lastAssistantModel(records: TranscriptRecord[]): string | undefined {
 /**
  * `WeakMap.set` throws on a primitive key, so a record that is not an object
  * would take the whole publish down — and with it every later one, since
- * `flush()` swallows the throw and the SSE just stops sending. `parseLine`
- * keeps such rows out of the store, but the log is a plain text file an
+ * `flush()` swallows the throw and the SSE just stops sending. The ingest's
+ * reader keeps such rows out of the store, but the log is a plain text file an
  * operator can hand-edit, and one corrupt row must cost only its own lines.
  * The derivations are pure, so skipping the memo costs nothing but repeat work.
  */
-function memoisable(rec: TranscriptRecord): boolean {
+function memoisable(rec: SessionRecord): boolean {
   return rec !== null && typeof rec === 'object';
 }
 
@@ -207,7 +207,7 @@ function memoisable(rec: TranscriptRecord): boolean {
  * on the common path, since a record is read for its one real agent every
  * time. The Map lives only inside the WeakMap entry, so it dies with it.
  */
-const lineMemo = new WeakMap<TranscriptRecord, Map<string, TranscriptLine[]>>();
+const lineMemo = new WeakMap<SessionRecord, Map<string, TranscriptLine[]>>();
 
 // The pending half of the handoff's `● AskUserQuestion` row. It lives only as
 // long as the card, so it is projected rather than stored.
@@ -224,27 +224,27 @@ function waitingLine(card: NeedsYouItem, ts: number): TranscriptLine {
   return { id: `${card.id}#waiting`, marker: '⎿', text: `waiting on you · ${n} question${n === 1 ? '' : 's'}`, ts };
 }
 
-function linesOf(rec: TranscriptRecord, agent: string): TranscriptLine[] {
-  if (!memoisable(rec)) return toTranscriptLines(recordOf(rec), agent);
+function linesOf(rec: SessionRecord, agent: string): TranscriptLine[] {
+  if (!memoisable(rec)) return toTranscriptLines(rec, agent);
   const byAgent = lineMemo.get(rec) ?? new Map<string, TranscriptLine[]>();
   let lines = byAgent.get(agent);
   if (!lines) {
-    lines = toTranscriptLines(recordOf(rec), agent);
+    lines = toTranscriptLines(rec, agent);
     byAgent.set(agent, lines);
     lineMemo.set(rec, byAgent);
   }
   return lines;
 }
 
-// `describeTool` can render a falsy string, which the fold treats as "no tool"
+// A tool call's label can be a falsy string, which the fold treats as "no tool"
 // rather than as a clear — so undefined needs a distinct miss marker.
 const NO_TOOL = Symbol('no tool');
-const toolMemo = new WeakMap<TranscriptRecord, string | typeof NO_TOOL>();
-function toolOf(rec: TranscriptRecord): string | undefined {
-  if (!memoisable(rec)) return currentToolOf(recordOf(rec));
+const toolMemo = new WeakMap<SessionRecord, string | typeof NO_TOOL>();
+function toolOf(rec: SessionRecord): string | undefined {
+  if (!memoisable(rec)) return currentToolOf(rec);
   const hit = toolMemo.get(rec);
   if (hit !== undefined) return hit === NO_TOOL ? undefined : hit;
-  const tool = currentToolOf(recordOf(rec));
+  const tool = currentToolOf(rec);
   toolMemo.set(rec, tool ?? NO_TOOL);
   return tool;
 }
@@ -252,25 +252,19 @@ function toolOf(rec: TranscriptRecord): string | undefined {
 /**
  * The same memo again, for the subagent dispatches a record reports. Empty for
  * all but a handful of records, but the check that PROVES it is empty walks the
- * record's content blocks — and this fold runs over every stored record of
+ * record's parts — and this fold runs over every stored record of
  * every agent, four times a second.
  */
-const spawnMemo = new WeakMap<TranscriptRecord, SpawnEvent[]>();
-function spawnEventsFor(rec: TranscriptRecord): SpawnEvent[] {
-  if (!memoisable(rec)) return spawnEventsOf(recordOf(rec));
+const spawnMemo = new WeakMap<SessionRecord, SpawnEvent[]>();
+function spawnEventsFor(rec: SessionRecord): SpawnEvent[] {
+  if (!memoisable(rec)) return spawnEventsOf(rec);
   let events = spawnMemo.get(rec);
   if (events === undefined) {
-    events = spawnEventsOf(recordOf(rec));
+    events = spawnEventsOf(rec);
     spawnMemo.set(rec, events);
   }
   return events;
 }
-
-// Claude Code writes these once a turn is over, stamped after its Stop hook
-// (and away_summary minutes later), so as activity they flip an idle lead back.
-const AFTER_STOP = new Set(['stop_hook_summary', 'turn_duration', 'away_summary']);
-const isAfterStop = (rec: TranscriptRecord) =>
-  (rec.type === 'system' && AFTER_STOP.has(rec.subtype ?? '')) || rec.attachment?.type === 'hook_success';
 
 /**
  * Every line the log still holds for one agent, oldest first.
@@ -281,7 +275,7 @@ const isAfterStop = (rec: TranscriptRecord) =>
  * gets it once instead of on every publish.
  */
 export function transcriptHistory(events: StoredEvent[], agent: string): TranscriptLine[] {
-  const records: TranscriptRecord[] = [];
+  const records: SessionRecord[] = [];
   const seen = new Set<string>();
   for (const ev of events) {
     if (ev.kind !== 'transcript') continue;
@@ -294,7 +288,7 @@ export function transcriptHistory(events: StoredEvent[], agent: string): Transcr
       seen.clear();
     }
     for (const rec of p.records) {
-      const key = rec.uuid ?? '';
+      const key = rec.id;
       if (key && seen.has(key)) continue;
       if (key) seen.add(key);
       records.push(rec);
@@ -307,7 +301,7 @@ export function transcriptHistory(events: StoredEvent[], agent: string): Transcr
 
 /**
  * The uncapped text behind one line of an agent's transcript, for a row the
- * operator expanded. `id` is a TranscriptLine id — `<record uuid>#<index>`.
+ * operator expanded. `id` is a TranscriptLine id — `<record id>#<index>`.
  *
  * Undefined when the id names nothing we still hold: the store keeps only
  * TRANSCRIPT_RECORDS_PER_AGENT records per agent, so a row can outlive the
@@ -321,23 +315,23 @@ export function transcriptLineText(
 ): string | undefined {
   const hash = id.lastIndexOf('#');
   if (hash <= 0) return undefined;
-  const uuid = id.slice(0, hash);
-  // Digits only, and at least one: `Number('')` is 0, so a bare `uuid#` would
+  const recordId = id.slice(0, hash);
+  // Digits only, and at least one: `Number('')` is 0, so a bare `recordId#` would
   // otherwise resolve to the record's first row.
   const suffix = id.slice(hash + 1);
   if (!/^\d+$/.test(suffix)) return undefined;
   const index = Number(suffix);
 
-  // Newest wins: a re-read from byte zero can leave two copies of a uuid in the
-  // log, and the later one is the one the projection kept.
+  // Newest wins: a re-read from byte zero can leave two copies of a record id
+  // in the log, and the later one is the one the projection kept.
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
     if (ev.kind !== 'transcript') continue;
     const p = ev.payload as TranscriptPayload;
     if (p.agent !== agent) continue;
     for (const rec of p.records) {
-      if (rec.uuid !== uuid) continue;
-      return fullLineText(recordOf(rec), index);
+      if (rec.id !== recordId) continue;
+      return fullLineText(rec, index);
     }
   }
   return undefined;
@@ -351,7 +345,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
   let rateLimits: RateLimits | undefined;
   const billedCostUsd = new Map<string, number>();
 
-  const records = new Map<string, TranscriptRecord[]>();
+  const records = new Map<string, SessionRecord[]>();
   const seenRecords = new Map<string, Set<string>>();
   const tasksRaw = new Map<string, TaskPayload>();
   const unread = new Map<string, number>();
@@ -411,7 +405,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
         if (p.totals) usageTotals.set(p.agent, p.totals);
         if (p.mtimeMs !== undefined) logClock.set(p.agent, p.mtimeMs);
         // The file is being read again from its first byte, so everything held
-        // for this agent is about to arrive again. Clearing the uuid set matters
+        // for this agent is about to arrive again. Clearing the id set matters
         // as much as clearing the list: without it every re-read record would be
         // deduped away against a list that was just emptied.
         if (p.fromStart) {
@@ -424,28 +418,25 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
         const spawns = spawnFolds.get(p.agent) ?? emptySubagentFold();
         for (const rec of p.records) {
           // The 5s reconciliation sweep deliberately re-reads files, so the same
-          // record can arrive twice; the record uuid is the dedupe key.
-          const key = rec.uuid ?? '';
+          // record can arrive twice; the record id is the dedupe key.
+          const key = rec.id;
           if (key && seen.has(key)) continue;
           if (key) seen.add(key);
           list.push(rec);
 
           const tool = toolOf(rec);
           if (tool) currentTool.set(p.agent, tool);
-          else if (rec.type === 'user' && rec.toolUseResult !== undefined) {
-            currentTool.set(p.agent, undefined);
-          }
-          if (rec.type === 'assistant') {
-            if (rec.isApiErrorMessage) {
+          else if (rec.flags?.toolDone) currentTool.set(p.agent, undefined);
+          if (rec.role === 'assistant') {
+            if (rec.flags?.apiError) {
               errors.set(p.agent, linesOf(rec, p.agent)[0]?.text ?? 'api error');
             } else {
               errors.delete(p.agent);
             }
           }
           applySpawnEvents(spawns, spawnEventsFor(rec));
-          const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-          if (!Number.isNaN(ts) && !isAfterStop(rec)) bump(p.agent, ts);
-          if (!Number.isNaN(ts)) for (const text of toolErrorsOf(recordOf(rec))) mark(p.agent, ts, 'tool_error', text);
+          if (rec.ts !== undefined && !rec.flags?.afterStop) bump(p.agent, rec.ts);
+          if (rec.ts !== undefined) for (const text of toolErrorsOf(rec)) mark(p.agent, rec.ts, 'tool_error', text);
         }
         records.set(p.agent, list);
         seenRecords.set(p.agent, seen);
@@ -574,10 +565,9 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
   // spawns, substatus) is already filed under, so the synthetic lead must
   // borrow it rather than invent one.
   /** The earliest usable timestamp in a transcript — a session's own start. */
-  const firstRecordAt = (recs?: TranscriptRecord[]): number | undefined => {
+  const firstRecordAt = (recs?: SessionRecord[]): number | undefined => {
     for (const rec of recs ?? []) {
-      const at = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-      if (Number.isFinite(at)) return at;
+      if (rec.ts !== undefined) return rec.ts;
     }
     return undefined;
   };
@@ -605,7 +595,7 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
     // No snapshot means an old log, or a test log the ingest did not write: fall
     // back to the records, which is exactly what this did before they existed.
     const carried = usageTotals.get(id.name);
-    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs.map(recordOf)));
+    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs));
     totalTokens += carried ? carried.tokens : tokensOf(usage);
 
     // Only the last PROJECTED_TRANSCRIPT_LINES survive the slice below, so walk
@@ -664,13 +654,12 @@ export function project(events: StoredEvent[], readOnly: boolean, now = Date.now
       color: id.color,
       status,
       currentTool: currentTool.get(id.name),
-      turns: recs.reduce((n, rec) => n + (isPromptTurn(recordOf(rec)) ? 1 : 0), 0),
+      turns: recs.reduce((n, rec) => n + (isPromptTurn(rec) ? 1 : 0), 0),
       turnStartedAt: recs.reduce<number | undefined>((at, rec) => {
-        if (!isPromptTurn(recordOf(rec))) return at;
-        const t = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-        return Number.isFinite(t) ? t : at;
+        if (!isPromptTurn(rec)) return at;
+        return rec.ts ?? at;
       }, undefined),
-      contextTokens: sub?.tokenCount ?? contextOccupancy(recs.map(recordOf)),
+      contextTokens: sub?.tokenCount ?? contextOccupancy(recs),
       contextLimit: resolved.window,
       compactAt: resolved.compactAt,
       costUsd: carried ? carried.costUsd : totalCost(usage),

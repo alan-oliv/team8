@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { mkdirSync, promises as fs, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
   runsDirFor,
   KIND_RETENTION,
   PRUNE_EVERY,
+  RECORD_FORMAT,
   STALE_LOG_MS,
   TRANSCRIPT_EVENTS_PER_AGENT,
   TRANSCRIPT_RECORDS_PER_AGENT,
@@ -310,11 +311,13 @@ describe('team scoping', () => {
 // one event at boot, which a flat event cap cannot see.
 describe('transcript retention', () => {
   const batch = (agent: string, tag: string, n: number) =>
-    Array.from({ length: n }, (_, i) => ({
-      type: 'assistant',
-      uuid: `${agent}-${tag}-${i}`,
-      timestamp: '2026-08-27T15:20:00.000Z',
-    }));
+    Array.from({ length: n }, (_, i) =>
+      recordOf({
+        type: 'assistant',
+        uuid: `${agent}-${tag}-${i}`,
+        timestamp: '2026-08-27T15:20:00.000Z',
+      }),
+    );
 
   // The ingest ends every drain with a cumulative snapshot, and the record bound
   // only applies to an agent that has one — without it, dropping records drops
@@ -341,8 +344,8 @@ describe('transcript retention', () => {
       expect(recordsIn(kept)).toBeLessThanOrEqual(TRANSCRIPT_RECORDS_PER_AGENT);
       // The newest survive: the last batch appended is still the last one held.
       expect(kept.at(-1)!.seq).toBe(PRUNE_EVERY);
-      const last = (kept.at(-1)!.payload as { records: Array<{ uuid: string }> }).records;
-      expect(last[0].uuid).toBe(`a-b${PRUNE_EVERY - 1}-0`);
+      const last = (kept.at(-1)!.payload as { records: Array<{ id: string }> }).records;
+      expect(last[0].id).toBe(`a-b${PRUNE_EVERY - 1}-0`);
     } finally {
       store.close();
     }
@@ -374,18 +377,20 @@ describe('transcript retention', () => {
   it("keeps the lead's plan write, its dispatches and their results past the record budget", () => {
     const store = openStore(path.join(dir, 'anchors.db'), 'session-anc00000');
     const ts = '2026-08-27T15:20:00.000Z';
-    const call = (uuid: string, name: string, input: Record<string, unknown>) => ({
-      type: 'assistant',
-      uuid,
-      timestamp: ts,
-      message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${uuid}`, name, input }] },
-    });
-    const answer = (uuid: string, of: string) => ({
-      type: 'user',
-      uuid,
-      timestamp: ts,
-      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${of}`, content: 'ok' }] },
-    });
+    const call = (uuid: string, name: string, input: Record<string, unknown>) =>
+      recordOf({
+        type: 'assistant',
+        uuid,
+        timestamp: ts,
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${uuid}`, name, input }] },
+      });
+    const answer = (uuid: string, of: string) =>
+      recordOf({
+        type: 'user',
+        uuid,
+        timestamp: ts,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${of}`, content: 'ok' }] },
+      });
     const first = [
       call('plan', 'Write', { file_path: '/repo/docs/team8/plans/2026-08-27-x.md', content: '# Plan' }),
       call('dispatch', 'Agent', { name: 'app', subagent_type: 'team8:executor', prompt: 'go' }),
@@ -407,7 +412,7 @@ describe('transcript retention', () => {
       const kept = store.replay();
       const uuids = kept
         .filter((e) => e.kind === 'transcript')
-        .flatMap((e) => (e.payload as { records: Array<{ uuid: string }> }).records.map((r) => r.uuid));
+        .flatMap((e) => (e.payload as { records: Array<{ id: string }> }).records.map((r) => r.id));
       expect(uuids).toEqual(expect.arrayContaining(['plan', 'dispatch', 'result']));
       expect(uuids).not.toContain('other-write');
       expect(uuids).not.toContain('other-call');
@@ -421,16 +426,18 @@ describe('transcript retention', () => {
   // Records that cost something, so the assertions below are about money and
   // not about zero. One assistant line per record, each its own message id.
   const spend = (agent: string, tag: string, n: number) =>
-    Array.from({ length: n }, (_, i) => ({
-      type: 'assistant',
-      uuid: `${agent}-${tag}-${i}`,
-      timestamp: '2026-08-27T15:20:00.000Z',
-      message: {
-        id: `msg-${agent}-${tag}-${i}`,
-        model: 'claude-sonnet-4-5-20250929',
-        usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 5_000 },
-      },
-    }));
+    Array.from({ length: n }, (_, i) =>
+      recordOf({
+        type: 'assistant',
+        uuid: `${agent}-${tag}-${i}`,
+        timestamp: '2026-08-27T15:20:00.000Z',
+        message: {
+          id: `msg-${agent}-${tag}-${i}`,
+          model: 'claude-sonnet-4-5-20250929',
+          usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 5_000 },
+        },
+      }),
+    );
 
   const roster = {
     config: {
@@ -495,7 +502,7 @@ describe('transcript retention', () => {
       const allRecords = Array.from({ length: PRUNE_EVERY - 1 }, (_, i) =>
         spend('a', i === PRUNE_EVERY - 2 ? 'last' : `b${i}`, 200),
       ).flat();
-      const whole = splitTok(dedupeUsage(usageRecordsOf(allRecords.map(recordOf))));
+      const whole = splitTok(dedupeUsage(usageRecordsOf(allRecords)));
 
       expect(recordsIn(store.replay())).toBe(TRANSCRIPT_RECORDS_PER_AGENT);
       expect(splitOfAgent(store.replay())).toEqual(whole);
@@ -619,13 +626,13 @@ describe('transcript retention', () => {
       const kept = store.replay().filter((e) => e.kind === 'transcript');
       expect(recordsIn(kept)).toBe(TRANSCRIPT_RECORDS_PER_AGENT);
       const payload = kept[0].payload as {
-        records: Array<{ uuid: string }>;
+        records: Array<{ id: string }>;
         fromStart?: boolean;
         totals?: unknown;
       };
       // The NEWEST records of the row are the ones kept...
-      expect(payload.records[0].uuid).toBe(whole.at(-TRANSCRIPT_RECORDS_PER_AGENT)!.uuid);
-      expect(payload.records.at(-1)!.uuid).toBe(whole.at(-1)!.uuid);
+      expect(payload.records[0].id).toBe(whole.at(-TRANSCRIPT_RECORDS_PER_AGENT)!.id);
+      expect(payload.records.at(-1)!.id).toBe(whole.at(-1)!.id);
       // ...and everything that says how to READ the row rides along untouched:
       // `fromStart` still clears the agent, and `totals` is a snapshot of the
       // whole transcript, so trimming records must never trim cost with them.
@@ -1123,7 +1130,7 @@ describe('openStore', () => {
   it('replays the same row objects, so a memo keyed on them stays warm', () => {
     const store = openStore(path.join(dir, 'identity.db'), 'session-ident000');
     try {
-      const records = [{ uuid: 'r-1', type: 'assistant', timestamp: '2026-08-27T15:20:00.000Z' }];
+      const records = [recordOf({ uuid: 'r-1', type: 'assistant', timestamp: '2026-08-27T15:20:00.000Z' })];
       store.append('transcript', { agent: 'probe-alpha', records }, 'probe-alpha');
 
       const first = store.replay();
@@ -1159,5 +1166,56 @@ describe('openStore', () => {
       .filter(Boolean);
     expect(lines).toHaveLength(kept.length);
     expect(JSON.parse(lines[0]).seq).toBe(kept[0].seq);
+  });
+});
+
+describe('the record format stamp', () => {
+  const TEAM = 'session-aaaa1111';
+  let dbPath: string;
+  beforeEach(() => {
+    dbPath = path.join(dir, 'stamp.db');
+  });
+  const row = (seq: number, kind: string, payload: unknown, extra: Record<string, unknown> = {}) =>
+    `${JSON.stringify({ seq, ts: 1_800_000_000_000 + seq, kind, agent: 'team-lead', payload, team: TEAM, ...extra })}\n`;
+
+  it('drops a transcript row written before the stamp and keeps every other kind', () => {
+    const file = logPathFor(dbPath, TEAM);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      row(1, 'transcript', { agent: 'team-lead', records: [{ type: 'user', uuid: 'old' }] }) +
+        row(2, 'task', { id: '1', subject: 's', description: '', status: 'pending', blocks: [], blockedBy: [] }),
+    );
+    const store = openStore(dbPath, TEAM);
+    try {
+      expect(store.replay().map((e) => e.kind)).toEqual(['task']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps a transcript row that carries the current stamp', () => {
+    const file = logPathFor(dbPath, TEAM);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const records = [{ id: 'new', role: 'user', parts: [] }];
+    writeFileSync(file, row(1, 'transcript', { agent: 'team-lead', records }, { v: RECORD_FORMAT }));
+    const store = openStore(dbPath, TEAM);
+    try {
+      expect(store.replay().map((e) => e.kind)).toEqual(['transcript']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('stamps the rows it writes, so they survive a reopen', () => {
+    const first = openStore(dbPath, TEAM);
+    first.append('transcript', { agent: 'team-lead', records: [{ id: 'a', role: 'user', parts: [] }] }, 'team-lead');
+    first.close();
+    const second = openStore(dbPath, TEAM);
+    try {
+      expect(second.replay().map((e) => e.kind)).toEqual(['transcript']);
+    } finally {
+      second.close();
+    }
   });
 });
