@@ -6506,6 +6506,44 @@ async function firstTimestamp(file) {
   }
   return Infinity;
 }
+var HEAD_BYTES2 = 256 * 1024;
+async function teamsLedBy(claudeHome, sessionId) {
+  const names = /* @__PURE__ */ new Set([`session-${sessionId.slice(0, 8)}`]);
+  const teams = path12.join(claudeHome, "teams");
+  let dirs = [];
+  try {
+    dirs = await fs10.readdir(teams);
+  } catch {
+  }
+  for (const dir of dirs) {
+    try {
+      const roster = JSON.parse(await fs10.readFile(path12.join(teams, dir, "config.json"), "utf8"));
+      if (roster.leadSessionId === sessionId) names.add(dir);
+    } catch {
+    }
+  }
+  return names;
+}
+async function paneTeammate(file, teams) {
+  const fh = await fs10.open(file, "r");
+  try {
+    const head = Buffer.alloc(HEAD_BYTES2);
+    const { bytesRead } = await fh.read(head, 0, HEAD_BYTES2, 0);
+    for (const line of head.toString("utf8", 0, bytesRead).split("\n")) {
+      let r;
+      try {
+        r = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (typeof r?.teamName !== "string") continue;
+      return teams.has(r.teamName) && typeof r.agentName === "string" ? r.agentName : null;
+    }
+  } finally {
+    await fh.close();
+  }
+  return null;
+}
 async function findSession(claudeHome, sessionId) {
   const projects = path12.join(claudeHome, "projects");
   let dirs;
@@ -6528,11 +6566,7 @@ async function findSession(claudeHome, sessionId) {
       files = (await fs10.readdir(subdir)).filter((f) => f.endsWith(".jsonl")).sort();
     } catch {
     }
-    const firstAt = /* @__PURE__ */ new Map();
-    for (const file of files) firstAt.set(file, await firstTimestamp(path12.join(subdir, file)));
-    files.sort((a, b) => firstAt.get(a) - firstAt.get(b) || 0);
-    const seen = /* @__PURE__ */ new Map();
-    const agents = [];
+    const found = [];
     for (const file of files) {
       let name = SUBAGENT_FILE2.exec(file)?.[1] ?? file.replace(/\.jsonl$/, "");
       let agentType = "";
@@ -6542,10 +6576,25 @@ async function findSession(claudeHome, sessionId) {
         if (typeof meta.agentType === "string") agentType = meta.agentType;
       } catch {
       }
-      const role = roles.get(name) ?? roleOf2(agentType);
-      const n = (seen.get(name) ?? 0) + 1;
-      seen.set(name, n);
-      agents.push({ name: n > 1 ? `${name}#${n}` : name, role, path: path12.join(subdir, file) });
+      found.push({ name, agentType, path: path12.join(subdir, file) });
+    }
+    const teams = await teamsLedBy(claudeHome, sessionId);
+    for (const file of (await fs10.readdir(path12.join(projects, dir))).sort()) {
+      const sibling = path12.join(projects, dir, file);
+      if (!file.endsWith(".jsonl") || sibling === lead) continue;
+      const name = await paneTeammate(sibling, teams);
+      if (name) found.push({ name, agentType: "", path: sibling });
+    }
+    const firstAt = /* @__PURE__ */ new Map();
+    for (const f of found) firstAt.set(f.path, await firstTimestamp(f.path));
+    found.sort((a, b) => firstAt.get(a.path) - firstAt.get(b.path) || 0);
+    const seen = /* @__PURE__ */ new Map();
+    const agents = [];
+    for (const f of found) {
+      const role = roles.get(f.name) ?? roleOf2(f.agentType);
+      const n = (seen.get(f.name) ?? 0) + 1;
+      seen.set(f.name, n);
+      agents.push({ name: n > 1 ? `${f.name}#${n}` : f.name, role, path: f.path });
     }
     return { sessionId, lead, agents };
   }
