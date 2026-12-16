@@ -37,7 +37,6 @@ export function resultIdsOf(rec: SessionRecord): string[] {
   return rec.parts.flatMap((p) => (p.kind === 'toolResult' && p.callId ? [p.callId] : []));
 }
 
-
 /**
  * One dispatching call as its PARENT recorded it. Everything here is
  * readable from the parent alone, which is what makes it the spine of the tree
@@ -165,22 +164,8 @@ function cap(s: string): string {
   return `${s.slice(0, SUBAGENT_SUMMARY_CAP - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
 }
 
-function flatten(content: unknown): string {
-  if (typeof content === 'string') return content.replace(/\s+/g, ' ').trim();
-  if (Array.isArray(content)) {
-    return content
-      .map((block) => {
-        if (block && typeof block === 'object') {
-          const text = (block as { text?: unknown }).text;
-          if (typeof text === 'string') return text;
-        }
-        return '';
-      })
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-  return '';
+function flatten(content: string): string {
+  return content.replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -233,7 +218,6 @@ export function spawnEventsOf(rec: SessionRecord): SpawnEvent[] {
   }
   return events;
 }
-
 
 /**
  * Applies what a record said. An update for a dispatch we do not hold is

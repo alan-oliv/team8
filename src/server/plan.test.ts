@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } f
 import os from 'node:os';
 import path from 'node:path';
 import type { StoredEvent } from './store';
-import { createPlanReader, parsePlan, planPathOf, sectionOf } from './plan';
+import { recordOf, type ClaudeLine } from '../shared/providers/claude';
+import { createPlanReader, parsePlan, planPathOf, planWriteOf, sectionOf } from './plan';
 
 const PLAN = `# Thing Implementation Plan
 
@@ -112,6 +113,15 @@ describe('planPathOf', () => {
       toolCall('team-lead', 'Write', '/r/docs/team8/plans/old/x.md', 4),
     ];
     expect(planPathOf(events, 'team-lead')).toBeUndefined();
+  });
+
+  it('does not take an Edit that carries only a file path as the plan write', () => {
+    const rec = recordOf({
+      type: 'assistant',
+      uuid: 'r1',
+      message: { content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/r/docs/team8/plans/a.md' } }] },
+    } as ClaudeLine);
+    expect(planWriteOf(rec)).toBeUndefined();
   });
 });
 

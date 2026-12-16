@@ -235,7 +235,7 @@ describe('usageRecordsOf', () => {
       { type: 'assistant', uuid: 'no-message-id', message: { usage: { input_tokens: 1, output_tokens: 2 } } },
     ].map(recordOf));
     expect(records).toEqual([
-      { messageId: 'no-message-id', model: '', tokens: tokensOfUsage({ input_tokens: 1, output_tokens: 2 }) },
+      { messageId: 'no-message-id', model: '', tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } },
     ]);
   });
 });

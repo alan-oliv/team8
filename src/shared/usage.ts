@@ -38,6 +38,8 @@ export function dedupeUsage(records: UsageRecord[]): UsageRecord[] {
 
 export function costOf(tokens: Tokens, tier: PricingTier): number {
   const long = tokens.cacheWriteLong ?? 0;
+  // The short-retention share is the remainder after the long bucket,
+  // `cacheWrite - cacheWriteLong` — never a separately reported figure.
   const cacheCreation = (long * tier.cacheWrite1h + (tokens.cacheWrite - long) * tier.cacheWrite5m) / 1e6;
   return (
     (tokens.input * tier.input) / 1e6 +
