@@ -56,7 +56,7 @@ const INDENT = /^[^\S\n]*/;
  * never shows it either way. Measured on the same corpus: +0.8% characters
  * against collapsing it, +1.0% on the rows a poll actually ships.
  */
-function tidy(s: string): string {
+export function tidy(s: string): string {
   return s
     .split('\n')
     .map((line) => {
@@ -79,7 +79,7 @@ function tidy(s: string): string {
 // alone, `cdk deploy`, `echo "cd /tmp"` and `git log | grep cd` all survive.
 const LEADING_CD = /^cd[^\S\n]+("[^"]*"|'[^']*'|\S+)[^\S\n]*(?:&&|;|\n)\s*/;
 
-function capText(s: string): string {
+export function capText(s: string): string {
   if (s.length <= TRANSCRIPT_TEXT_CAP) return s;
   // A bare slice can leave a lone high surrogate, which JSON.stringify escapes
   // faithfully and the browser then paints as U+FFFD.
