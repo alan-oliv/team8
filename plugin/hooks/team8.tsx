@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { register as registerWave } from './wave-notify.ts'
+import { inHerdr } from './herdr.ts'
 import { poll as pollOutbox, start as startOutbox } from './outbox.ts'
 import { bar, consoleLink, elapsed, isDone, progress, progressOf, skillIn, stageAfter, stageOf, type Health, type Stage, type Task } from './team.ts'
 
@@ -113,6 +114,7 @@ export const register: Register = (on, options) => {
   registerWave(on, options)
 
   on('session.start', async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     try {
       // session.start can fire again in the same module; one timer each is enough.
       if (!ticking) {
@@ -128,6 +130,7 @@ export const register: Register = (on, options) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     try {
       if (await see($, e)) refreshSoon($)
     } catch {}
@@ -137,6 +140,7 @@ export const register: Register = (on, options) => {
   // A Skill call or a plan or run-log write can move the stage; a TaskCreate or
   // TaskUpdate changes the count. Not TaskList: refresh calls it, and that would refresh forever.
   on('tool.call', async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     try {
       if ((await see($, e)) || e.tool === 'TaskCreate' || e.tool === 'TaskUpdate') refreshSoon($)
     } catch {}
@@ -144,6 +148,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     try {
       refreshSoon($)
       // The lead's own turn ending: a message queued mid-turn lands without the poll's lag.
@@ -155,6 +160,7 @@ export const register: Register = (on, options) => {
   // Drawn after next(e), so the line sits under the bands of the plugins it wraps,
   // right above the prompt. One outside it that answers without next(e) drops it.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     const rest = await next(e)
     try {
       if (e.props.hasSurvey) return rest
