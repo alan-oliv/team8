@@ -18,11 +18,19 @@ const isOurs = (entry: unknown): boolean =>
   Array.isArray((entry as Entry | undefined)?.hooks) &&
   (entry as Entry).hooks!.some((h) => typeof h?.command === 'string' && h.command.includes(CODEX_HOOK_MARK));
 
-function withoutOurs(file: Record<string, unknown>): Hooks {
-  const hooks: Hooks = {};
-  for (const [event, entries] of Object.entries((file.hooks ?? {}) as Hooks)) {
-    const kept = (Array.isArray(entries) ? entries : []).filter((e) => !isOurs(e));
-    if (kept.length > 0) hooks[event] = kept;
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The user's events without team8's entries. Only an event that held nothing but ours is dropped. */
+function withoutOurs(file: Record<string, unknown>): Record<string, unknown> {
+  const hooks: Record<string, unknown> = {};
+  for (const [event, entries] of Object.entries((file.hooks ?? {}) as Record<string, unknown>)) {
+    if (!Array.isArray(entries)) {
+      hooks[event] = entries;
+      continue;
+    }
+    const kept = entries.filter((e) => !isOurs(e));
+    if (kept.length > 0 || entries.length === 0) hooks[event] = kept;
   }
   return hooks;
 }
@@ -30,13 +38,35 @@ function withoutOurs(file: Record<string, unknown>): Hooks {
 export function mergeCodexHooks(file: Record<string, unknown>, port: number): Record<string, unknown> {
   const hooks = withoutOurs(file);
   for (const [event, entries] of Object.entries(codexHookBlock(port).hooks)) {
-    hooks[event] = [...(hooks[event] ?? []), ...entries];
+    const theirs = hooks[event];
+    // Not a list: Codex could not read ours in it either, and it is the user's to fix.
+    if (theirs !== undefined && !Array.isArray(theirs)) continue;
+    hooks[event] = [...(theirs ?? []), ...entries];
   }
   return { ...file, hooks };
 }
 
 export function removeCodexHooks(file: Record<string, unknown>): Record<string, unknown> {
   return { ...file, hooks: withoutOurs(file) };
+}
+
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Points `linkPath` at `target` by a rename, so a half-made link never replaces a working one. */
+async function pointLink(linkPath: string, target: string): Promise<string | null> {
+  const st = await fs.lstat(linkPath).catch(() => null);
+  if (st?.isDirectory()) return `${linkPath} is a directory, not a link`;
+  const tmp = `${linkPath}.${process.pid}.tmp`;
+  try {
+    await fs.mkdir(path.dirname(linkPath), { recursive: true });
+    await fs.rm(tmp, { force: true });
+    await fs.symlink(target, tmp);
+    await fs.rename(tmp, linkPath);
+    return null;
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    return `${linkPath} could not be pointed at the plugin: ${errText(err)}`;
+  }
 }
 
 export async function runCodexSetup(opts: {
@@ -57,43 +87,69 @@ export async function runCodexSetup(opts: {
       : `These hooks go into ${opts.hooksPath}, so a Codex session shows in the console:\n\n${JSON.stringify(codexHookBlock(opts.port), null, 2)}\n`,
   );
   if (!opts.confirm) return lines.join('\n');
+  const done = (line: string): string => {
+    lines.push(line);
+    return lines.join('\n');
+  };
 
-  let raw: string | null = null;
+  let raw: string | null;
   try {
     raw = await fs.readFile(opts.hooksPath, 'utf8');
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return done(`${opts.hooksPath} could not be read (${errText(err)}), so it was left as it is.`);
+    }
     raw = null;
   }
   let current: Record<string, unknown> = {};
   if (raw !== null && raw.trim() !== '') {
+    let parsed: unknown;
     try {
-      current = JSON.parse(raw) as Record<string, unknown>;
+      parsed = JSON.parse(raw);
     } catch {
-      lines.push(`${opts.hooksPath} is not valid JSON, so it was left as it is. Fix it and run setup again.`);
-      return lines.join('\n');
+      return done(`${opts.hooksPath} is not valid JSON, so it was left as it is. Fix it and run setup again.`);
     }
+    if (!isPlainObject(parsed) || (parsed.hooks !== undefined && !isPlainObject(parsed.hooks))) {
+      return done(
+        `${opts.hooksPath} is not a hooks file (an object whose "hooks" is an object), so it was left as it is.`,
+      );
+    }
+    current = parsed;
+  }
+
+  if (opts.uninstall) {
+    const st = await fs.lstat(opts.linkPath).catch(() => null);
+    if (st?.isSymbolicLink()) await fs.rm(opts.linkPath, { force: true });
+  } else {
+    // First: hooks naming a link that is not there would fail on every Codex event.
+    const failed = await pointLink(opts.linkPath, opts.pluginDir);
+    if (failed) return done(`${failed}. Nothing was written.`);
   }
 
   const next = opts.uninstall ? removeCodexHooks(current) : mergeCodexHooks(current, opts.port);
-  await fs.mkdir(path.dirname(opts.hooksPath), { recursive: true });
-  if (!opts.uninstall && raw !== null) {
-    // Once: a second run would save a file that already holds our hooks.
-    await fs.copyFile(opts.hooksPath, `${opts.hooksPath}.team8.bak`, fs.constants.COPYFILE_EXCL).catch(() => undefined);
+  const unchanged = raw === null ? opts.uninstall === true : JSON.stringify(next) === JSON.stringify(current);
+  if (!unchanged) {
+    // Through a symlinked hooks.json to its target, so the link stays a link.
+    const target = raw === null ? opts.hooksPath : await fs.realpath(opts.hooksPath);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    if (!opts.uninstall && raw !== null) {
+      // Once: a second run would save a file that already holds our hooks.
+      await fs.copyFile(target, `${opts.hooksPath}.team8.bak`, fs.constants.COPYFILE_EXCL).catch(() => undefined);
+    }
+    // Codex may be reading it; a rename is the only write that cannot tear it.
+    const tmp = `${target}.${process.pid}.tmp`;
+    try {
+      await fs.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
+      await fs.rename(tmp, target);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      return done(`${opts.hooksPath} could not be written (${errText(err)}); it is as it was.`);
+    }
   }
-  // Codex may be reading it; a rename is the only write that cannot tear it.
-  const tmp = `${opts.hooksPath}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
-  await fs.rename(tmp, opts.hooksPath);
 
-  await fs.rm(opts.linkPath, { force: true });
-  if (opts.uninstall) {
-    lines.push('removed.');
-  } else {
-    await fs.mkdir(path.dirname(opts.linkPath), { recursive: true });
-    await fs.symlink(opts.pluginDir, opts.linkPath);
-    lines.push(
-      'written. Codex runs a new hook only after you trust it: open Codex, type /hooks, and trust the team8 entries.',
-    );
-  }
-  return lines.join('\n');
+  return done(
+    opts.uninstall
+      ? 'removed.'
+      : 'written. Codex runs a new hook only after you trust it: open Codex, type /hooks, and trust the team8 entries.',
+  );
 }

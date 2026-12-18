@@ -18,19 +18,34 @@ beforeEach(async () => {
   received = [];
 });
 afterEach(async () => {
+  server?.closeAllConnections();
   await new Promise((r) => (server ? server.close(() => r(undefined)) : r(undefined)));
   server = undefined;
   await fs.rm(claudeDir, { recursive: true, force: true });
 });
 
-/** A stand-in console: answers /health and records what is posted to /hook. */
-async function listen(answer: string): Promise<number> {
+/** A stand-in console: answers /health and records what is posted to /hook, and when. */
+let hookAt: number[] = [];
+async function listen(
+  answer: string,
+  opts: { status?: number; readyAt?: number; hang?: boolean } = {},
+): Promise<number> {
+  hookAt = [];
   server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d: Buffer) => (body += d.toString()));
     req.on('end', () => {
-      if (req.url === '/hook') received.push(body);
-      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url === '/health' && opts.readyAt !== undefined && Date.now() < opts.readyAt) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      if (req.url === '/hook') {
+        received.push(body);
+        hookAt.push(Date.now());
+        if (opts.hang) return;
+      }
+      res.writeHead(req.url === '/hook' ? (opts.status ?? 200) : 200, { 'content-type': 'application/json' });
       res.end(req.url === '/hook' ? answer : '{"ok":true}');
     });
   });
@@ -76,6 +91,40 @@ describe('codex-hook.sh', () => {
 
   it('prints {} when the console answers with nothing', async () => {
     const res = await run({ hook_event_name: 'Stop', session_id: 's1' }, await listen(''));
+    expect(res.stdout).toBe('{}\n');
+  });
+
+  it('prints {} when the console answers with something that is not JSON', async () => {
+    const res = await run({ hook_event_name: 'Stop', session_id: 's1' }, await listen('<html>busy</html>'));
+    expect(res).toEqual({ code: 0, stdout: '{}\n', stderr: '' });
+  });
+
+  it('prints {} when the console answers with an error', async () => {
+    const res = await run({ hook_event_name: 'Stop', session_id: 's1' }, await listen('{"decision":"block"}', { status: 500 }));
+    expect(res).toEqual({ code: 0, stdout: '{}\n', stderr: '' });
+  });
+
+  it('waits for a booting console to be ready before it posts the SessionStart', async () => {
+    const readyAt = Date.now() + 300;
+    const port = await listen('{}', { readyAt });
+    await run({ hook_event_name: 'SessionStart', session_id: 's1', source: 'startup' }, port, '10');
+    expect(hookAt).toHaveLength(1);
+    expect(hookAt[0]).toBeGreaterThanOrEqual(readyAt);
+  });
+
+  it('ends a SessionStart inside Codex\'s 10 seconds when the console never gets ready', async () => {
+    const port = await listen('{}', { readyAt: Infinity, hang: true });
+    const started = Date.now();
+    const res = await run({ hook_event_name: 'SessionStart', session_id: 's1', source: 'startup' }, port, '10');
+    expect(Date.now() - started).toBeLessThan(9_500);
+    expect(res).toEqual({ code: 0, stdout: '{}\n', stderr: '' });
+  }, 15_000);
+
+  it('ends a SessionEnd inside Codex\'s 3 seconds when the console hangs', async () => {
+    const port = await listen('{}', { hang: true });
+    const started = Date.now();
+    const res = await run({ hook_event_name: 'SessionEnd', session_id: 's1' }, port, '2');
+    expect(Date.now() - started).toBeLessThan(2_900);
     expect(res.stdout).toBe('{}\n');
   });
 

@@ -20,25 +20,39 @@ ROOT="${OCTO_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)}"
 payload=$(cat 2>/dev/null) || payload=''
 [ -n "$payload" ] || { echo '{}'; exit 0; }
 
+# One deadline for everything below: Codex kills a hook at its timeout and
+# reports it failed. $1 is that timeout, less a second for SessionStart, whose
+# wait and post together would otherwise run right up to it.
+budget="${1:-5}"
+end=$(( $(date +%s) + budget ))
+left() { echo $(( end - $(date +%s) )); }
+
 case "$payload" in
   *'"hook_event_name":"SessionStart"'* | *'"hook_event_name": "SessionStart"'*)
+    end=$(( end - 1 ))
     if ! console_up && [ "${OCTO_NO_SPAWN:-}" != "1" ]; then
       start_console >/dev/null 2>&1
     fi
     # Up is not ready: a booting console answers its port before it serves /hook.
-    i=0
-    while [ "$i" -lt 50 ]; do
+    # Each probe takes at most a second; three are kept for the post.
+    while [ "$(left)" -gt 3 ]; do
       [ -n "$(health_field ok 2>/dev/null)" ] && break
-      [ "${OCTO_NO_SPAWN:-}" = "1" ] && break
       sleep 0.1
-      i=$((i + 1))
     done
     ;;
 esac
 
-out=$(printf '%s' "$payload" | curl -sS -m "${1:-5}" -X POST -H 'content-type: application/json' \
-  --data-binary @- "http://127.0.0.1:$PORT/hook" 2>/dev/null) \
-  || { OCTO_PORT=$PORT "$(dirname "$0")/console-restart.sh" >/dev/null 2>&1; out=''; }
+out=''
+t=$(left)
+if [ "$t" -gt 0 ]; then
+  out=$(printf '%s' "$payload" | curl -sSf -m "$t" -X POST -H 'content-type: application/json' \
+    --data-binary @- "http://127.0.0.1:$PORT/hook" 2>/dev/null) \
+    || { (OCTO_PORT=$PORT "$(dirname "$0")/console-restart.sh" >/dev/null 2>&1 &); out=''; }
+fi
 
-if [ -n "$out" ]; then printf '%s\n' "$out"; else echo '{}'; fi
+# Only the console's JSON goes back to Codex; an error page would fail the hook.
+case "$out" in
+  '{'*) printf '%s\n' "$out" ;;
+  *) echo '{}' ;;
+esac
 exit 0

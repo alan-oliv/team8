@@ -139,14 +139,15 @@ If that fails, restore the backup immediately and report what happened.
 Only when `command -v codex` finds it. Otherwise skip this section and do not mention Codex.
 
 1. Read `${CLAUDE_PLUGIN_ROOT}/codex-hooks.json`. It is the block to install.
-2. The target is `${CODEX_HOME:-$HOME/.codex}/hooks.json`. If it exists and is not valid JSON, stop this section and say so; change nothing.
+2. The target is `${CODEX_HOME:-$HOME/.codex}/hooks.json`. If it is absent, start from `{}`. If it exists and is not valid JSON, or is not an object, or has a `hooks` that is not an object, stop this section and say so; change nothing.
 3. Show the user the block and the target, and ask before writing.
-4. If the target exists and `<target>.team8.bak` does not, copy the target there.
-5. Merge with `jq`: for every event in the target, drop each entry that has a hook whose `command` contains `/team8/plugin/bin/codex-hook.sh`; then append the block's entries for each of its events; keep every other key and entry. Write to a temp file beside the target and `mv` it over.
-6. `mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8"` and `ln -sfn "${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8/plugin"`.
-7. Tell the user: Codex runs a new hook only after it is trusted. Open Codex, type `/hooks`, trust the team8 entries. After that a Codex session shows in the console.
+4. Make the link first: `mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8"`, then, unless `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8/plugin` is a real directory (stop and say so if it is; change nothing), `ln -sfn "${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8/plugin"`. The hooks name this link, so they must never be written without it.
+5. If the target exists and `<target>.team8.bak` does not, copy the target there.
+6. Merge with `jq`: for every event in the target whose value is a list, drop each entry that has a hook whose `command` contains `/team8/plugin/bin/codex-hook.sh`; then append the block's entries to each of its events that is a list or absent; leave an event whose value is not a list as it is; keep every other key and entry, empty lists included. If the result equals the target, write nothing. Otherwise write to a temp file beside the target's real path (`realpath`, so a symlinked hooks.json stays a link) and `mv` it over; remove the temp file if that fails.
+7. Parse the written file: `node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "<target>"`. If that fails, copy `<target>.team8.bak` back over it, or remove it when there was no file before, and say so.
+8. Tell the user: Codex runs a new hook only after it is trusted. Open Codex, type `/hooks`, trust the team8 entries. After that a Codex session shows in the console.
 
-To remove: drop the same entries from the target and `rm` the link.
+To remove: if the target exists, drop the same entries from it (write nothing when none is there), and `rm` the link only if it is a link.
 
 ## 5. Report
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,5 +122,96 @@ describe('runCodexSetup', () => {
     const out = await runCodexSetup(opts());
     expect(out).toContain('not valid JSON');
     expect(await fs.readFile(hooksPath, 'utf8')).toBe('{broken');
+  });
+
+  const writeHooks = async (text: string) => {
+    await fs.mkdir(path.dirname(hooksPath), { recursive: true });
+    await fs.writeFile(hooksPath, text);
+  };
+
+  it.each(['[]', 'null', '"hooks"', '{"hooks":[]}', '{"hooks":"none"}'])(
+    'refuses %s as not a hooks file, and leaves it and the link alone',
+    async (text) => {
+      await writeHooks(text);
+      const out = await runCodexSetup(opts());
+      expect(out).toContain('not a hooks file');
+      expect(await fs.readFile(hooksPath, 'utf8')).toBe(text);
+      await expect(fs.lstat(linkPath)).rejects.toThrow();
+    },
+  );
+  it('keeps an event whose value is not a list as it is, on install and on uninstall', async () => {
+    await writeHooks(JSON.stringify({ hooks: { Stop: 'mine', Interrupt: [] } }));
+    await runCodexSetup(opts());
+    const installed = JSON.parse(await fs.readFile(hooksPath, 'utf8'));
+    expect(installed.hooks.Stop).toBe('mine');
+    expect(installed.hooks.Interrupt).toEqual([]);
+    expect(commandsOf(installed, 'SessionStart')).toHaveLength(1);
+    await runCodexSetup(opts({ uninstall: true }));
+    expect(JSON.parse(await fs.readFile(hooksPath, 'utf8'))).toEqual({ hooks: { Stop: 'mine', Interrupt: [] } });
+  });
+  it('uninstall with no hooks file creates none', async () => {
+    await runCodexSetup(opts({ uninstall: true }));
+    await expect(fs.stat(hooksPath)).rejects.toThrow();
+  });
+  it('uninstall leaves a file that holds none of its entries byte for byte', async () => {
+    const text = '{"hooks":{"Stop":[],"Interrupt":[{"hooks":[]}]}}';
+    await writeHooks(text);
+    await runCodexSetup(opts({ uninstall: true }));
+    expect(await fs.readFile(hooksPath, 'utf8')).toBe(text);
+  });
+  it('install over a file that already holds exactly its hooks rewrites nothing and backs up nothing', async () => {
+    const text = JSON.stringify(mergeCodexHooks({ hooks: { Stop: [theirs] } }, 4823));
+    await writeHooks(text);
+    await runCodexSetup(opts());
+    expect(await fs.readFile(hooksPath, 'utf8')).toBe(text);
+    await expect(fs.stat(`${hooksPath}.team8.bak`)).rejects.toThrow();
+  });
+  it('writes through a symlinked hooks.json and keeps it a symlink', async () => {
+    const real = path.join(dir, 'dotfiles', 'codex-hooks.json');
+    await fs.mkdir(path.dirname(real), { recursive: true });
+    await fs.writeFile(real, '{}');
+    await fs.mkdir(path.dirname(hooksPath), { recursive: true });
+    await fs.symlink(real, hooksPath);
+    await runCodexSetup(opts());
+    expect((await fs.lstat(hooksPath)).isSymbolicLink()).toBe(true);
+    expect(commandsOf(JSON.parse(await fs.readFile(real, 'utf8')), 'Stop')).toHaveLength(1);
+  });
+  it('removes its temp file when the write fails, and says so', async () => {
+    await writeHooks('{}');
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      const out = await runCodexSetup(opts());
+      expect(out).toContain('disk full');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(await fs.readFile(hooksPath, 'utf8')).toBe('{}');
+    expect((await fs.readdir(path.dirname(hooksPath))).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+  it('makes the link before it writes the hooks', async () => {
+    await writeHooks('{}');
+    const realHooks = await fs.realpath(hooksPath);
+    const rename = vi.spyOn(fs, 'rename');
+    try {
+      await runCodexSetup(opts());
+      const hooksWrite = rename.mock.calls.findIndex(([, to]) => to === realHooks);
+      const linkWrite = rename.mock.calls.findIndex(([, to]) => to === linkPath);
+      expect(linkWrite).toBeGreaterThanOrEqual(0);
+      expect(linkWrite).toBeLessThan(hooksWrite);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+  it('writes nothing when the link path is a real directory, and says so', async () => {
+    await fs.mkdir(linkPath, { recursive: true });
+    const out = await runCodexSetup(opts());
+    expect(out).toContain(linkPath);
+    await expect(fs.stat(hooksPath)).rejects.toThrow();
+    expect((await fs.lstat(linkPath)).isDirectory()).toBe(true);
+  });
+  it('uninstall never removes a real directory at the link path', async () => {
+    await fs.mkdir(linkPath, { recursive: true });
+    await runCodexSetup(opts({ uninstall: true }));
+    expect((await fs.lstat(linkPath)).isDirectory()).toBe(true);
   });
 });
