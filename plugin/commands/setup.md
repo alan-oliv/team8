@@ -134,6 +134,20 @@ node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console
 
 If that fails, restore the backup immediately and report what happened.
 
+## Codex
+
+Only when `command -v codex` finds it. Otherwise skip this section and do not mention Codex.
+
+1. Read `${CLAUDE_PLUGIN_ROOT}/codex-hooks.json`. It is the block to install.
+2. The target is `${CODEX_HOME:-$HOME/.codex}/hooks.json`. If it exists and is not valid JSON, stop this section and say so; change nothing.
+3. Show the user the block and the target, and ask before writing.
+4. If the target exists and `<target>.team8.bak` does not, copy the target there.
+5. Merge with `jq`: for every event in the target, drop each entry that has a hook whose `command` contains `/team8/plugin/bin/codex-hook.sh`; then append the block's entries for each of its events; keep every other key and entry. Write to a temp file beside the target and `mv` it over.
+6. `mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8"` and `ln -sfn "${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8/plugin"`.
+7. Tell the user: Codex runs a new hook only after it is trusted. Open Codex, type `/hooks`, trust the team8 entries. After that a Codex session shows in the console.
+
+To remove: drop the same entries from the target and `rm` the link.
+
 ## 5. Report
 
 Two or three lines: which keys changed, that their status line was left alone and

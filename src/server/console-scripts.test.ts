@@ -221,6 +221,16 @@ describe('console-hint.sh', () => {
     expect(run.stdout).toBe('');
     expect(await starts()).toEqual([]);
   });
+
+  it('re-points the Codex plugin link at the installed plugin, and makes none where setup made none', async () => {
+    const link = path.join(claudeDir, 'team8', 'plugin');
+    await script('console-hint.sh', [], '{}', { CLAUDE_PLUGIN_ROOT: '/plugins/team8/1.2.4' });
+    await expect(fs.lstat(link)).rejects.toThrow();
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink('/plugins/team8/1.2.3', link);
+    await script('console-hint.sh', [], '{}', { CLAUDE_PLUGIN_ROOT: '/plugins/team8/1.2.4' });
+    expect(await fs.readlink(link)).toBe('/plugins/team8/1.2.4');
+  });
   describe('after a resume', () => {
     const lead = 'abcdef12-3456-7890-abcd-ef1234567890';
     const start = (source: string) => JSON.stringify({ hook_event_name: 'SessionStart', source, session_id: lead });

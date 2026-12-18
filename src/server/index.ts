@@ -21,12 +21,13 @@ import { autoTeam, teamOfSession } from './watch';
 import { installedVersion, readBuildInfo, withInstalled } from './build-info';
 import { recordPathFor, writeConsoleRecord } from './console-record';
 import { checkClaudeVersion, readClaudeVersion, runSetup } from './setup';
-import { isPidAlive, recycledSpares } from './lifecycle';
+import { isPidAlive, PLUGIN_DIR, recycledSpares } from './lifecycle';
 import { logError, logInfo } from './log';
 import { runMeasure } from './measure/cli';
 import { codexHome, createCodexSessions, threadNameOf, type CodexSession } from './codex-sessions';
 import { metaOf } from '../shared/providers/codex';
 import { codexDayDirs } from './ingest/files';
+import { runCodexSetup } from './codex-setup';
 import type { TeamConfig } from '../shared/roster';
 import type { DecidedMode, SessionRow, TeamSummary, TeamState, Watching } from '../shared/domain';
 
@@ -1217,6 +1218,17 @@ export async function main(argv: string[]): Promise<number> {
         uninstall: cli.command === 'uninstall',
       }),
     );
+    const hasCodex = await execFileAsync('codex', ['--version']).then(() => true, () => false);
+    const codexOut = await runCodexSetup({
+      hooksPath: path.join(codexHome(), 'hooks.json'),
+      linkPath: path.join(cli.claudeHome, 'team8', 'plugin'),
+      pluginDir: PLUGIN_DIR,
+      port: cli.port,
+      confirm: cli.confirm,
+      uninstall: cli.command === 'uninstall',
+      hasCodex,
+    });
+    if (codexOut) console.log(codexOut);
     return 0;
   }
 
