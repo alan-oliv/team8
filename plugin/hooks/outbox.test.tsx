@@ -12,6 +12,7 @@ function stub(on: On, served: { id: string; text: string }[], status = 200) {
   const submitted: { text: string; asUser?: true }[] = []
   const acked: string[] = []
   const clock = mock.clock(on)
+  mock.env(on, {})
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: SESSION }))
   on('turn.complete', (_, e) => ({ text: e.answer }))

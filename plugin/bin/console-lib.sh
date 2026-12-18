@@ -4,6 +4,8 @@
 # From the script's own directory, never $ROOT: tests and the launcher point
 # $ROOT at plugin roots that hold only dist/.
 
+. "$(dirname "$0")/herdr-mode.sh"
+
 HEALTH="http://127.0.0.1:$PORT/health"
 # Keyed by port: every console under this claude home shares the directory,
 # and an unkeyed record would have one console's restart land on another

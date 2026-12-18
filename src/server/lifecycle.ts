@@ -30,8 +30,8 @@ export const PLUGIN_DIR = resolvePluginDir();
 /** Absolute path to the PostToolUse(Agent) launcher, used by hookBlock(). */
 export const LAUNCH_SCRIPT = path.join(PLUGIN_DIR, 'bin', 'console-launch.sh');
 
-/** Absolute path to the restarter every observation hook falls back to. */
-export const RESTART_SCRIPT = path.join(PLUGIN_DIR, 'bin', 'console-restart.sh');
+/** Absolute path to the observation hook script, used by hookBlock(). */
+export const POST_SCRIPT = path.join(PLUGIN_DIR, 'bin', 'console-post.sh');
 
 /** Absolute path to the SessionStart hint (console upgrades, the resume note), used by hookBlock(). */
 export const HINT_SCRIPT = path.join(PLUGIN_DIR, 'bin', 'console-hint.sh');

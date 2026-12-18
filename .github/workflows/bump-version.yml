@@ -45,18 +45,16 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
-            const paths = ["plugin/.claude-plugin/plugin.json", "plugin-herdr/.claude-plugin/plugin.json"];
-            const [major, minor, patch] = JSON.parse(fs.readFileSync(paths[0], "utf8")).version.split(".").map(Number);
+            const path = "plugin/.claude-plugin/plugin.json";
+            const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+            const [major, minor, patch] = pkg.version.split(".").map(Number);
             const bump = process.env.BUMP;
             const next =
               bump === "major" ? `${major + 1}.0.0` :
               bump === "minor" ? `${major}.${minor + 1}.0` :
               `${major}.${minor}.${patch + 1}`;
-            for (const path of paths) {
-              const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
-              pkg.version = next;
-              fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
-            }
+            pkg.version = next;
+            fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
             console.log(next);
           ' > /tmp/version
           echo "version=$(cat /tmp/version)" >> "$GITHUB_OUTPUT"
@@ -65,7 +63,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add plugin/.claude-plugin/plugin.json plugin/dist plugin-herdr
+          git add plugin/.claude-plugin/plugin.json plugin/dist
           git commit -m "chore(plugin): ${{ steps.bump.outputs.version }}"
           # Checkout above pins an exact SHA for the workflow_run path, which
           # leaves HEAD detached — this workflow only ever targets main anyway.

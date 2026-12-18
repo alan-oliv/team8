@@ -8,7 +8,7 @@
 #   same call; the lead's own completions carry no agent_id and pass. A
 #   teammate's agent_id is name@team on older builds and a<name>-<16 hex> on
 #   2.1.296; a plain subagent's is a<hex> with no hyphen, so it passes.
-#   A teammate in its own pane (teammate mode tmux, as under plugin-herdr) is a
+#   A teammate in its own pane (teammate mode tmux, as in herdr mode) is a
 #   process of its own, so its hooks carry no agent_id at all; the herdr shim
 #   names it in TEAM8_TEAMMATE (name@team), which stands in when agent_id is absent.
 #

@@ -11,6 +11,7 @@ PORT="${OCTO_PORT:-4823}"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}"
 . "$(dirname "$0")/console-lib.sh"
+herdr_mode && exit 0
 payload=$(cat 2>/dev/null) || payload=''
 
 # /resume drops in-process teammates. Claude Code 2.1.296 names a team after

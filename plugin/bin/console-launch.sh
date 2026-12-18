@@ -25,6 +25,7 @@ ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.."
 . "$(dirname "$0")/console-lib.sh"
 
 bail() { echo '{}'; exit 0; }
+herdr_mode && bail
 
 payload=$(cat 2>/dev/null) || bail
 [ -n "$payload" ] || bail

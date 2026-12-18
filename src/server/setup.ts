@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { LAUNCH_SCRIPT, RESTART_SCRIPT, HINT_SCRIPT, PLUGIN_DIR } from './lifecycle';
+import { LAUNCH_SCRIPT, POST_SCRIPT, HINT_SCRIPT, PLUGIN_DIR } from './lifecycle';
 import { atomicWrite } from './control/mailbox';
 import { DEFAULT_PERMISSION_TIMEOUT_MS } from './ingest/hooks';
 import { readJsonSafe } from './watch/jsonfile';
@@ -60,7 +60,7 @@ export const HOOK_EVENTS = [
 const MATCHER_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PermissionRequest']);
 // Anchored form for the old `http`-type entries this version no longer
 // writes but still has to recognise and strip on upgrade; loose form for the
-// curl one-liner `observe()` now embeds inside a `command` entry.
+// curl one-liner an earlier `observe()` embedded inside a `command` entry.
 const CONSOLE_HOOK_URL = /^http:\/\/127\.0\.0\.1:\d+\/hook$/;
 const CONSOLE_HOOK_COMMAND_URL = /http:\/\/127\.0\.0\.1:\d+\/hook\b/;
 
@@ -90,27 +90,20 @@ export interface HookBlock {
   env: Record<string, string>;
 }
 
+// A status line command cannot source bin/herdr-mode.sh, so the rule is inline here; console-scripts.test.ts holds it to the script.
+const IN_HERDR = `[ -n "\${TEAM8_TEAMMATE:-}" ] || { [ "\${HERDR_ENV:-}" = 1 ] && case ":$PATH:" in *":\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/team8-herdr/shim:"*) true ;; *) false ;; esac; }`;
+
 function post(port: number, route: string): string {
-  return `curl -sS -m 2 -X POST -H 'content-type: application/json' --data-binary @- http://127.0.0.1:${port}/${route} >/dev/null 2>&1; printf ''`;
+  return `${IN_HERDR} || curl -sS -m 2 -X POST -H 'content-type: application/json' --data-binary @- http://127.0.0.1:${port}/${route} >/dev/null 2>&1; printf ''`;
 }
 
 // An `http` hook has no setting to stay quiet when nothing answers: Claude
 // Code always renders a connection refusal as a "<hook name> hook error"
 // notice, once per hook, on every single tool call while the console is
-// down. A `command` hook that exits 0 doesn't — stderr from an exit-0 hook
-// goes to the debug log only — so observation events POST through curl
-// instead of through Claude Code's own http hook client, and `exit 0` forces
-// success regardless of whether the POST landed. curl's stdout still carries
-// the console's JSON response through when it did.
-//
-// Staying quiet only hides the symptom: every event while the console is down
-// is an event the wall never gets. So a failed POST also hands off to the
-// restarter, which decides whether there is anything worth restarting for. It
-// runs on ANY curl failure, not just a refused connection, because the branch
-// has no access to curl's exit code without a second statement — the script
-// re-checks /health itself and exits when the console is merely slow.
+// down. A `command` hook that exits 0 doesn't, so observation events go
+// through console-post.sh, which owns the POST and the restart hand-off.
 function observe(port: number, timeoutSeconds: number): string {
-  return `curl -sS -m ${timeoutSeconds} -X POST -H 'content-type: application/json' --data-binary @- http://127.0.0.1:${port}/hook 2>/dev/null || OCTO_PORT=${port} '${RESTART_SCRIPT}'; exit 0`;
+  return `OCTO_PORT=${port} '${POST_SCRIPT}' ${timeoutSeconds}`;
 }
 
 // Same sh pre-filter as plugin/hooks/hooks.json. Hooks are user-scope, so this
@@ -222,6 +215,7 @@ function isConsoleEntry(entry: unknown): boolean {
       (h?.type === 'command' &&
         typeof h.command === 'string' &&
         (h.command.includes('console-launch.sh') ||
+          h.command.includes('console-post.sh') ||
           h.command.includes('task-gate.sh') ||
           h.command.includes('agent-gate.sh') ||
           // The two gates earlier versions wrote, so an upgrade strips them.

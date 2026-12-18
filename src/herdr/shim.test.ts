@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const SHIM_DIR = fileURLToPath(new URL('../../plugin-herdr/shim', import.meta.url));
+const SHIM_DIR = fileURLToPath(new URL('../../plugin/shim', import.meta.url));
 const SWARM = ['-L', 'claude-swarm-4242'];
 const NEW_SESSION = [...SWARM, 'new-session', '-d', '-s', 'claude-swarm', '-n', 'swarm-view', '-P', '-F', '#{pane_id}', '--', 'cat'];
 const LIST_PANES = [...SWARM, 'list-panes', '-t', 'claude-swarm:swarm-view', '-F', '#{pane_id}'];
@@ -63,7 +63,7 @@ function tmux(args: string[], env: Record<string, string> = inHerdr()): Promise<
 
 const herdrCalls = async () => (await fs.readFile(herdrLog, 'utf8').catch(() => '')).split('\n').filter(Boolean);
 
-describe('plugin-herdr/shim/tmux', () => {
+describe('plugin/shim/tmux', () => {
   it('answers the version check itself', async () => {
     expect(await tmux(['-V'])).toMatchObject({ code: 0, stdout: 'tmux 3.5a' });
     expect(await herdrCalls()).toEqual([]);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-const SCRIPT = fileURLToPath(new URL('../../plugin-herdr/bin/herdr-session.sh', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('../../plugin/bin/herdr-session.sh', import.meta.url));
 
 let home = '';
 let link = '';
@@ -26,7 +26,7 @@ function run(env: Record<string, string>): Promise<{ code: number; stdout: strin
   });
 }
 
-describe('plugin-herdr/bin/herdr-session.sh', () => {
+describe('plugin/bin/herdr-session.sh', () => {
   it('points the shim link at this plugin version, replacing an older one', async () => {
     expect(await run({ CLAUDE_PLUGIN_ROOT: '/plugins/team8-herdr/1.0.82' })).toEqual({ code: 0, stdout: '' });
     expect(await fs.readlink(link)).toBe('/plugins/team8-herdr/1.0.82/shim');
@@ -34,12 +34,8 @@ describe('plugin-herdr/bin/herdr-session.sh', () => {
     expect(await fs.readlink(link)).toBe('/plugins/team8-herdr/1.0.83/shim');
   });
 
-  it('tells a lead inside herdr that was not started through the claude() function', async () => {
-    const { code, stdout } = await run({ CLAUDE_PLUGIN_ROOT: '/p', HERDR_ENV: '1' });
-    expect(code).toBe(0);
-    const out = JSON.parse(stdout);
-    expect(out.systemMessage).toContain('/team8:setup');
-    expect(out.hookSpecificOutput.additionalContext).toContain('/team8:setup');
+  it('says nothing to a lead inside herdr without the claude() function, which is a console session', async () => {
+    expect(await run({ CLAUDE_PLUGIN_ROOT: '/p', HERDR_ENV: '1' })).toEqual({ code: 0, stdout: '' });
   });
 
   it('says nothing to a lead that has the shim on its PATH', async () => {

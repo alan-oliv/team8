@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFile, spawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,6 +68,8 @@ function script(
           OCTO_PORT: String(port),
           OCTO_ROOT: root,
           CLAUDE_PLUGIN_ROOT: root,
+          HERDR_ENV: '',
+          TEAM8_TEAMMATE: '',
           ...env,
         },
       },
@@ -145,6 +147,14 @@ describe('console-restart.sh', () => {
     expect(await starts()).toEqual([]);
   });
 
+  it('does nothing in herdr mode', async () => {
+    await record({ kind: 'auto' });
+    const out = await script('console-restart.sh', [], '', { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(out).toEqual({ code: 0, stdout: '', stderr: '' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await starts()).toEqual([]);
+  });
+
   it("ignores a record left by a console on a different port", async () => {
     await record({ kind: 'session', id: 'session-one' }, port + 1);
 
@@ -213,6 +223,16 @@ describe('console-hint.sh', () => {
     expect(await starts()).toHaveLength(1);
   });
 
+  it('does nothing in herdr mode', async () => {
+    await fake({ health: { version: '1.0.43', build: 'installed' }, plugin: '1.0.44' });
+    await record({ kind: 'auto' });
+    await startRunning();
+    const run = await script('console-hint.sh', [], '{}', { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(run).toEqual({ code: 0, stdout: '', stderr: '' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await starts()).toHaveLength(1);
+  });
+
   it('never starts a console that is not running', async () => {
     const run = await script('console-hint.sh', [], '{}');
     await new Promise((r) => setTimeout(r, 300));
@@ -261,6 +281,85 @@ describe('console-hint.sh', () => {
       expect(out.systemMessage).toContain('1.0.44');
       expect(out.hookSpecificOutput.additionalContext).toContain('TaskList');
     });
+  });
+});
+
+describe('console-post.sh', () => {
+  const shim = () => path.join(claudeDir, 'team8-herdr', 'shim');
+  const lead = () => ({ HERDR_ENV: '1', PATH: `${shim()}:${process.env.PATH}` });
+
+  it('posts the event to the console and prints its answer', async () => {
+    await startRunning();
+    const out = await script('console-post.sh', ['5'], '{}');
+    expect(out.code).toBe(0);
+    expect(out.stderr).toBe('');
+    expect(await posts()).toContain('/hook');
+  });
+
+  it('still posts inside herdr when the session was not started through the claude() function', async () => {
+    await startRunning();
+    await script('console-post.sh', ['5'], '{}', { HERDR_ENV: '1' });
+    expect(await posts()).toContain('/hook');
+  });
+
+  it('posts nothing for a lead started through the claude() function inside herdr', async () => {
+    await startRunning();
+    expect(await script('console-post.sh', ['5'], '{}', lead())).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await posts()).not.toContain('/hook');
+  });
+
+  it('posts nothing for a pane teammate', async () => {
+    await startRunning();
+    const out = await script('console-post.sh', ['5'], '{}', { TEAM8_TEAMMATE: 'delta@session-c96d3e91' });
+    expect(out).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await posts()).not.toContain('/hook');
+  });
+
+  it('brings a crashed console back when nothing is listening', async () => {
+    await record({ kind: 'auto' });
+    const out = await script('console-post.sh', ['5'], '{}');
+    expect(out.code).toBe(0);
+    expect(out.stderr).toBe('');
+    expect(await waitFor(async () => (await starts()).length === 1, 3000)).toBe(true);
+  });
+
+  it('leaves a crashed console down in herdr mode', async () => {
+    await record({ kind: 'auto' });
+    await script('console-post.sh', ['5'], '{}', lead());
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await starts()).toEqual([]);
+  });
+});
+
+describe('the subagentStatusLine command the plugin ships', () => {
+  const shipped = JSON.parse(readFileSync(new URL('../../plugin/settings.json', import.meta.url), 'utf8')).subagentStatusLine.command as string;
+  const run = (env: Record<string, string>) =>
+    new Promise<string>((resolve) => {
+      const child = execFile('sh', ['-c', shipped.replace(':4823/', `:${port}/`)],
+        { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, HERDR_ENV: '', TEAM8_TEAMMATE: '', ...env } },
+        (_err, stdout) => resolve(stdout));
+      child.stdin!.on('error', () => {});
+      child.stdin!.end('{}');
+    });
+  const shim = () => path.join(claudeDir, 'team8-herdr', 'shim');
+
+  it('posts to the console and prints nothing', async () => {
+    await startRunning();
+    expect(await run({})).toBe('');
+    expect(await posts()).toContain('/substatus');
+  });
+
+  it('still posts inside herdr without the claude() function', async () => {
+    await startRunning();
+    await run({ HERDR_ENV: '1' });
+    expect(await posts()).toContain('/substatus');
+  });
+
+  it('posts nothing in herdr mode, as a lead or as a pane teammate', async () => {
+    await startRunning();
+    expect(await run({ HERDR_ENV: '1', PATH: `${shim()}:${process.env.PATH}` })).toBe('');
+    expect(await run({ TEAM8_TEAMMATE: 'delta@session-c96d3e91' })).toBe('');
+    expect(await posts()).not.toContain('/substatus');
   });
 });
 
