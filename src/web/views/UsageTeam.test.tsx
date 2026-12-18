@@ -350,6 +350,17 @@ describe('UsageTeam — donut, rate card, pressure, coordination, worth-it', () 
     expect(opus!.textContent).not.toContain('15.00');
   });
 
+  it('lists the Codex rates on a Codex session and the Claude rates on any other', () => {
+    const rateModels = () => screen.getAllByTestId('usage-rate-row').map((r) => r.firstElementChild!.firstElementChild!.textContent ?? '');
+    renderUsage();
+    expect(rateModels().length).toBeGreaterThan(0);
+    expect(rateModels().filter((m) => m.startsWith('gpt-'))).toEqual([]);
+    cleanup();
+    renderUsage(vi.fn(), { state: { ...sampleTeamState(), cli: 'codex' } });
+    expect(rateModels().length).toBeGreaterThan(0);
+    expect(rateModels().every((m) => m.startsWith('gpt-'))).toBe(true);
+  });
+
   it('shows the derived cache-write and cache-read columns and the 5-minute TTL footnote', () => {
     renderUsage();
     const opus = screen.getAllByTestId('usage-rate-row').find((r) => r.textContent?.includes('claude-opus-5'))!;

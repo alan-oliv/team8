@@ -103,7 +103,7 @@ export function Composer({
   // A send used to leave no trace anywhere the sender could see: the wall has no
   // mailbox, so a delivered message and one queued against a stopped reader
   // looked identical — an empty box either way.
-  const [ack, setAck] = useState<'sent' | 'queued' | 'not sent' | null>(null);
+  const [ack, setAck] = useState<string | null>(null);
   const [highlight, setHighlight] = useState(0);
   const v = VARIANT[variant];
 
@@ -180,12 +180,16 @@ export function Composer({
       );
       const delivered = results.every((res) => res.ok);
       if (delivered) setText('');
+      const refused = results.find((res) => !res.ok);
+      const reason = refused
+        ? await refused.json().then((b: { message?: unknown }) => (typeof b?.message === 'string' ? b.message : ''), () => '')
+        : '';
       // A teammate drains its own inbox, so a live one has it already. The
       // lead's is drained by the team loop, which needs a teammate alive —
       // unless the send answered its pending question instead.
       setAck(
         !delivered
-          ? 'not sent'
+          ? reason ? `not sent · ${reason}` : 'not sent'
           : recipients.some((to) => to.isLead && !askedOf(to)) && !teamLive
             ? 'queued'
             : 'sent',
@@ -426,7 +430,7 @@ export function Composer({
           style={{
             flex: 'none',
             fontSize: '10px',
-            color: ack === 'not sent' ? 'var(--fail)' : 'var(--color-neutral-600)',
+            color: ack.startsWith('not sent') ? 'var(--fail)' : 'var(--color-neutral-600)',
           }}
         >
           {ack}

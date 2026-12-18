@@ -318,6 +318,14 @@ export function TeamSelect({ current, sessionName, mode, open, onOpenChange, swi
           >
             {row.title}
           </span>
+          {row.cli === 'codex' && (
+            <span
+              data-testid="team-cli"
+              style={{ color: 'var(--color-neutral-600)', fontSize: '10.5px', whiteSpace: 'nowrap', flex: 'none' }}
+            >
+              codex
+            </span>
+          )}
           <span style={{ flex: 1 }} />
           {rowMark && (
             <span

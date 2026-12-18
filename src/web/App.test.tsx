@@ -532,6 +532,21 @@ it('x opens the same confirmation rather than stopping outright', () => {
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/stop'))).toBe(false);
 });
 
+// Codex has no command that stops a turn from outside, so a Codex session gets no stop at all.
+it('draws no stop control on a Codex session, and Esc and x post nothing', () => {
+  const fetchMock = stubFetch();
+  window.history.replaceState(null, '', '/?agent=team-lead');
+  render(<App />);
+  act(() => MockEventSource.last().emit('snapshot', { ...sampleTeamState(), cli: 'codex' }));
+
+  expect(screen.queryAllByTestId('stop-button')).toEqual([]);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.keyDown(window, { key: 'x' });
+  expect(screen.queryByTestId('stop-confirm')).toBeNull();
+  const urls = fetchMock.mock.calls.map(([url]) => String(url));
+  expect(urls.some((url) => url.includes('/interrupt') || url.includes('/stop'))).toBe(false);
+});
+
 // The row must not claim the agent is stopped: the request is only in its
 // inbox until it reaches a turn boundary, and it may refuse.
 it('marks the row as requested, not stopped, once the request is sent', () => {

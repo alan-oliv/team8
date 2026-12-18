@@ -65,6 +65,13 @@ it('scopes to the folder of the session on screen by default, and names it on th
   expect(titles).toEqual(['agents-team-console-design', 'session-b5129c7b']);
 });
 
+it('names the CLI beside a Codex row\'s title, and nothing on a Claude row', () => {
+  renderSelect({ sessions: [{ ...SESSIONS[0], cli: 'codex' }, SESSIONS[1]] });
+  const [codexRow, claudeRow] = screen.getAllByRole('option');
+  expect(within(codexRow).getByTestId('team-cli')).toHaveTextContent('codex');
+  expect(within(claudeRow).queryByTestId('team-cli')).toBeNull();
+});
+
 it('sorts busy rows first, then by title', () => {
   const rows = [
     { ...SESSIONS[1], title: 'alpha', busy: false },

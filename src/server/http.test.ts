@@ -16,6 +16,7 @@ import {
   DEFAULT_WEB_DIST,
   NO_BUNDLE_BODY,
   READ_ONLY_BODY,
+  type HttpDeps,
   type SelectTeamOutcome,
 } from './http';
 import { setTeamsRoot } from './control/mailbox';
@@ -65,7 +66,7 @@ let briefCalls: string[];
 let planTasks: Record<number, string>;
 
 
-async function boot(readOnly: boolean, webDist?: string): Promise<{ server: Server; url: string }> {
+async function boot(readOnly: boolean, webDist?: string, extra: Partial<HttpDeps> = {}): Promise<{ server: Server; url: string }> {
   state = emptyState(readOnly);
   shutdowns = 0;
   selectCalls = [];
@@ -120,6 +121,7 @@ async function boot(readOnly: boolean, webDist?: string): Promise<{ server: Serv
     onShutdown: () => {
       shutdowns++;
     },
+    ...extra,
   });
   const port = await listen(server, 0);
   return { server, url: `http://127.0.0.1:${port}` };
@@ -802,6 +804,61 @@ describe('the team selector', () => {
     } finally {
       await shutdown(server);
     }
+  });
+});
+
+describe('agent actions on a Codex session', () => {
+  const codexSession = () => ({ id: '01a27f4e-394b-7e22-9f96-c40f9dc7dbcb', cwd: '/work/shop' });
+  let booted: { server: Server; url: string } | undefined;
+  const startWith = async ({ readOnly = false, ...deps }: Partial<HttpDeps>) => {
+    booted = await boot(readOnly, undefined, deps);
+  };
+  const postHere = (route: string, body?: unknown) => post(booted!.url + route, body);
+  afterEach(async () => {
+    if (booted) await shutdown(booted.server);
+    booted = undefined;
+  });
+
+  it('sends a message to the lead through codex queue, not the outbox or a mailbox', async () => {
+    const ran: string[][] = [];
+    await startWith({ codexSession, runCommand: async (_cmd, args) => (ran.push(args), { code: 0, stderr: '' }) });
+    const res = await postHere('/api/agents/team-lead/message', { text: 'run the tests' });
+    expect(res.status).toBe(200);
+    expect(ran).toEqual([['queue', '--thread', codexSession().id, '--message=run the tests']]);
+    await expect(fs.readFile(path.join(dir, TEAM, 'inboxes', 'team-lead.json'), 'utf8')).rejects.toThrow();
+  });
+
+  it('answers 502 with Codex’s own words when the queue fails', async () => {
+    await startWith({ codexSession, runCommand: async () => ({ code: 2, stderr: 'error: no session with that id\n' }) });
+    const res = await postHere('/api/agents/team-lead/message', { text: 'hi' });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'codex queue failed', message: 'error: no session with that id' });
+  });
+
+  it.each(['interrupt', 'stop', 'respawn'])('refuses %s, which Codex has no way to do', async (action) => {
+    const ran: string[][] = [];
+    await startWith({ codexSession, runCommand: async (_cmd, args) => (ran.push(args), { code: 0, stderr: '' }) });
+    const res = await postHere(`/api/agents/team-lead/${action}`);
+    expect(res.status).toBe(409);
+    expect(ran).toEqual([]);
+  });
+
+  it('refuses a message to anyone but the lead', async () => {
+    await startWith({ codexSession, runCommand: async () => ({ code: 0, stderr: '' }) });
+    expect((await postHere('/api/agents/list_files/message', { text: 'hi' })).status).toBe(409);
+  });
+
+  it('refuses a plan approval', async () => {
+    await startWith({ codexSession });
+    expect((await postHere('/api/plans/plan-1/approve')).status).toBe(409);
+  });
+
+  it('still refuses everything on a read-only console', async () => {
+    const ran: string[][] = [];
+    await startWith({ codexSession, readOnly: true, runCommand: async (_cmd, args) => (ran.push(args), { code: 0, stderr: '' }) });
+    const res = await postHere('/api/agents/team-lead/message', { text: 'hi' });
+    expect(res.status).toBe(409);
+    expect(ran).toEqual([]);
   });
 });
 

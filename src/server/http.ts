@@ -9,6 +9,7 @@ import type { StreamHub } from './stream';
 import { sendToInbox } from './control/mailbox';
 import type { Brief, TeamState, TranscriptLine } from '../shared/domain';
 import { PLUGIN_DIR } from './lifecycle';
+import { queueCodexPrompt, type RunCommand } from './control/codex-queue';
 
 // Who the operator is when they speak through the console. Not a team member,
 // so it never collides with a real name, and it survives the SAFE_NAME gate in
@@ -132,6 +133,10 @@ export interface HttpDeps {
   selectTeam?: (name: string) => Promise<SelectTeamOutcome>;
   /** Same, at a lone session that never formed a team. */
   selectSession?: (sessionId: string) => Promise<SelectTeamOutcome>;
+  /** The session on screen when it is a Codex one: its actions go through Codex's own CLI. */
+  codexSession?: () => { id: string; cwd: string } | undefined;
+  /** How `codex queue` is run; injected by tests. */
+  runCommand?: RunCommand;
   /**
    * The stream for a tab on `/s/<id>`: the console's own when that session is
    * on screen or no other tab holds the console, else a read-only one of its
@@ -507,6 +512,27 @@ export function createHttpHandler(deps: HttpDeps): http.RequestListener {
             return;
           }
           const action = agentMatch[2];
+          const codex = deps.codexSession?.();
+          if (codex) {
+            const text = str(body.text);
+            // Codex has no mailbox and no way to stop a turn: one action exists, a prompt to the lead.
+            if (action !== 'message' || name !== leadName) {
+              json(res, 409, { error: 'unsupported', message: 'not available on a Codex session' });
+              return;
+            }
+            if (!text) {
+              json(res, 400, { error: 'bad request', message: 'text is required' });
+              return;
+            }
+            const sent = await queueCodexPrompt(codex, text, deps.runCommand);
+            if (!sent.ok) {
+              json(res, 502, { error: 'codex queue failed', message: sent.message });
+              return;
+            }
+            deps.stream.publish();
+            json(res, 200, { ok: true });
+            return;
+          }
           if (action === 'message') {
             const text = str(body.text);
             if (!text) {
@@ -560,6 +586,10 @@ export function createHttpHandler(deps: HttpDeps): http.RequestListener {
         }
 
         const planMatch = PLAN_ROUTE.exec(route);
+        if (planMatch && deps.codexSession?.()) {
+          json(res, 409, { error: 'unsupported', message: 'not available on a Codex session' });
+          return;
+        }
         if (planMatch) {
           const requestId = decodeSegment(planMatch[1]);
           if (requestId === null) {

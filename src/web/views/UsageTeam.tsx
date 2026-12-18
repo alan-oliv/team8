@@ -408,10 +408,11 @@ function DonutPanel({ models }: { models: readonly ModelSpend[] }) {
  * this catalog's Opus rate 3x (CONSOLE-NOTES §18). A second copy is how a card
  * goes stale without anyone noticing.
  */
-function RateCardPanel({ models }: { models: readonly ModelSpend[] }) {
+function RateCardPanel({ models, codex }: { models: readonly ModelSpend[]; codex: boolean }) {
   // Catalog rows first, then any model this team is actually running that the
   // catalog has never heard of — priced from the fallback tier and said so.
-  const catalog = RATES();
+  // Only the CLI on screen's own rates: one session never runs the other's models.
+  const catalog = RATES().filter((r) => r.model.startsWith('gpt-') === codex);
   const unknown = models
     .filter((m) => m.rate.approximate)
     .map((m) => rateOf(m.model))
@@ -982,7 +983,7 @@ export function UsageTeam({ state, now, focused, onFocus, spendSamples }: UsageT
 
       <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
         <DonutPanel models={models} />
-        {showRateCard && <RateCardPanel models={models} />}
+        {showRateCard && <RateCardPanel models={models} codex={state.cli === 'codex'} />}
         <div style={{ ...PANEL, flex: 1, minWidth: 0 }}>
           <div style={PANEL_HEAD}>
             <span style={PANEL_TITLE}>Spend per 2 min</span>

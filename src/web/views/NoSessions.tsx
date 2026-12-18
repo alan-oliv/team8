@@ -59,9 +59,9 @@ export function NoSessions({ others, onSwitchTo }: NoSessionsProps) {
                   operator most needs telling that nothing was stopped — the
                   same reason the stop glyph and the in-flight badge refuse
                   to overstate. */}
-              The picker lists sessions whose Claude process is running. Resume a session
-              from your terminal — session-deck, or <code>claude --resume</code> — and it appears
-              here within a few seconds. Nothing was stopped and nothing was deleted.
+              The picker lists sessions that are running: Claude Code, or Codex once its hooks
+              are set up. Resume one from your terminal — session-deck, <code>claude --resume</code>{' '}
+              or <code>codex resume</code> — and it appears here within a few seconds. Nothing was stopped and nothing was deleted.
             </p>
           </div>
         </div>

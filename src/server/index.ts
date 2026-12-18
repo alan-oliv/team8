@@ -1796,6 +1796,10 @@ export async function main(argv: string[]): Promise<number> {
     permits,
     outbox,
     leadSessionId: () => leadSessionId,
+    codexSession: () => {
+      const s = currentTeam === '' ? codexSessions.get(currentSession) : undefined;
+      return s ? { id: s.id, cwd: s.cwd } : undefined;
+    },
     hooks: createHookHandlers({
       store: live,
       permits,
