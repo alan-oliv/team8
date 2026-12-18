@@ -1,0 +1,114 @@
+{
+  "teamName": "",
+  "leadSessionId": "",
+  "startedAt": 1797432164439,
+  "totalTokens": 10584,
+  "totalCostUsd": 0.0652446,
+  "agents": [
+    {
+      "name": "team-lead",
+      "agentId": "team-lead",
+      "isLead": true,
+      "agentType": "",
+      "model": "gpt-6.1-terra",
+      "role": "",
+      "status": "working",
+      "turns": 1,
+      "turnStartedAt": 1797432165839,
+      "contextTokens": 22246,
+      "contextLimit": 200000,
+      "compactAt": 167000,
+      "costUsd": 0.048755,
+      "tokenSplit": {
+        "in": 8812,
+        "out": 99,
+        "cacheWrite": 0,
+        "cacheWrite1h": 0,
+        "cacheRead": 57635
+      },
+      "startedAt": 1797432164439,
+      "timeline": [
+        {
+          "ts": 1797432164439,
+          "phase": "working"
+        }
+      ],
+      "marks": [],
+      "transcript": [
+        {
+          "id": "cx11#0",
+          "marker": "❯",
+          "text": "Spawn exactly one subagent and have it run `ls` in this folder and report the file names. Wait for it, then tell me what it reported.",
+          "ts": 1797432165839
+        },
+        {
+          "id": "cx13#0",
+          "marker": "⏺",
+          "text": "spawn_agent(list_files)",
+          "ts": 1797432167407
+        },
+        {
+          "id": "cx20#0",
+          "marker": "⏺",
+          "text": "I’ve asked one subagent to list the folder. I’ll wait for its report.",
+          "ts": 1797432169472
+        },
+        {
+          "id": "cx21#0",
+          "marker": "⏺",
+          "text": "wait_agent",
+          "ts": 1797432169538
+        },
+        {
+          "id": "cx25#0",
+          "marker": "⎿",
+          "text": "{\"message\":\"Wait completed.\",\"timed_out\":false}",
+          "ts": 1797432175904
+        },
+        {
+          "id": "cx30#0",
+          "marker": "⏺",
+          "text": "The subagent reported one file: `README.md`.",
+          "ts": 1797432177362
+        }
+      ],
+      "unread": 0
+    }
+  ],
+  "tasks": [],
+  "mail": [],
+  "needsYou": [],
+  "readOnly": false,
+  "subagents": {
+    "team-lead": [
+      {
+        "toolUseId": "call_609132a843d34817822364c6b6556b48",
+        "name": "list_files",
+        "agent": "team-lead",
+        "parent": "team-lead",
+        "depth": 1,
+        "spawnIndex": 0,
+        "siblingGroup": "cx13",
+        "state": "returned",
+        "queuedAt": 1797432167407,
+        "children": [],
+        "agentId": "01a27f4e-4c08-7d51-be2d-d1531d5ed4b7",
+        "startedAt": 1797432167480,
+        "returnedAt": 1797432175900,
+        "durationMs": 8420,
+        "tokens": 1673,
+        "costUsd": 0.0164896,
+        "tokenSplit": {
+          "in": 1613,
+          "out": 60,
+          "cacheWrite": 0,
+          "cacheWrite1h": 0,
+          "cacheRead": 44188
+        },
+        "toolCalls": 1,
+        "contextTokens": 22936,
+        "returnedSummary": "`ls` reported one file: `README.md`."
+      }
+    ]
+  }
+}
