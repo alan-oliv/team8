@@ -1819,89 +1819,77 @@ function longPromptPricing(raw, promptTokens) {
 function usageRecordsOf(records) {
   const out = [];
   for (const r of records) {
-    if (r.type !== "assistant") continue;
-    const usage = r.message?.usage;
-    if (!usage) continue;
-    out.push({
-      messageId: r.message?.id ?? r.uuid ?? "",
-      model: r.message?.model ?? "",
-      usage
-    });
+    if (r.role !== "assistant" || !r.call) continue;
+    out.push({ messageId: r.call.id, model: r.model ?? "", tokens: r.call.tokens });
   }
   return out;
 }
 function tokensOf(records) {
   let sum = 0;
-  for (const r of records) {
-    sum += (r.usage.input_tokens ?? 0) + (r.usage.output_tokens ?? 0) + (r.usage.cache_creation_input_tokens ?? 0);
-  }
+  for (const r of records) sum += r.tokens.input + r.tokens.output + r.tokens.cacheWrite;
   return sum;
 }
 function dedupeUsage(records) {
   const best = /* @__PURE__ */ new Map();
   for (const record of records) {
     const previous = best.get(record.messageId);
-    if (!previous || record.usage.output_tokens > previous.usage.output_tokens) {
+    if (!previous || record.tokens.output > previous.tokens.output) {
       best.set(record.messageId, record);
     }
   }
   return [...best.values()];
 }
-function costOf(usage, tier) {
-  const created = usage.cache_creation_input_tokens ?? 0;
-  const oneHour = Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, created);
-  const cacheCreation = (oneHour * tier.cacheWrite1h + (created - oneHour) * tier.cacheWrite5m) / 1e6;
-  return usage.input_tokens * tier.input / 1e6 + usage.output_tokens * tier.output / 1e6 + (usage.cache_read_input_tokens ?? 0) * tier.cacheRead / 1e6 + cacheCreation + (usage.server_tool_use?.web_search_requests ?? 0) * tier.webSearch;
+function costOf(tokens, tier) {
+  const long = tokens.cacheWriteLong ?? 0;
+  const cacheCreation = (long * tier.cacheWrite1h + (tokens.cacheWrite - long) * tier.cacheWrite5m) / 1e6;
+  return tokens.input * tier.input / 1e6 + tokens.output * tier.output / 1e6 + tokens.cacheRead * tier.cacheRead / 1e6 + cacheCreation + (tokens.webSearches ?? 0) * tier.webSearch;
 }
 function totalCost(records) {
   let sum = 0;
   for (const record of dedupeUsage(records)) {
-    sum += costOf(record.usage, pricingFor(record.model, promptTokensOf(record.usage)));
+    sum += costOf(record.tokens, pricingFor(record.model, promptTokensOf(record.tokens)));
   }
   return sum;
 }
-function promptTokensOf(usage) {
-  return usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+function promptTokensOf(tokens) {
+  return tokens.input + tokens.cacheRead + tokens.cacheWrite;
 }
 function contextOccupancy(records) {
   let lastBoundary = -1;
   for (let i = 0; i < records.length; i++) {
-    if (records[i].type === "system" && records[i].subtype === "compact_boundary") lastBoundary = i;
+    if (records[i].compaction !== void 0) lastBoundary = i;
   }
   const after = lastBoundary === -1 ? records : records.slice(lastBoundary + 1);
-  const assistants = after.filter(
-    (r) => r.type === "assistant" && r.isApiErrorMessage !== true && r.message?.usage
-  );
-  const own = assistants.filter((r) => r.isSidechain !== true);
+  const assistants = after.filter((r) => r.role === "assistant" && !r.flags?.apiError && r.call);
+  const own = assistants.filter((r) => !r.flags?.sidechain);
   const pool = own.length > 0 ? own : assistants;
   const last = pool[pool.length - 1];
   if (!last) {
-    return lastBoundary === -1 ? 0 : records[lastBoundary].compactMetadata?.postTokens ?? 0;
+    return lastBoundary === -1 ? 0 : records[lastBoundary].compaction?.postTokens ?? 0;
   }
-  const usage = last.message.usage;
-  return usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+  const tokens = last.call.tokens;
+  return tokens.input + tokens.cacheRead + tokens.cacheWrite;
 }
 
 // src/shared/cost.ts
 function splitTok(records) {
   const split = noTokens();
-  for (const { model, usage } of dedupeUsage([...records])) {
-    addUsage(split, usage);
-    const prompt = (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
-    if (longPromptPricing(model, prompt)) addUsage(split.longPrompt ??= noTokens(), usage);
+  for (const { model, tokens } of dedupeUsage([...records])) {
+    addUsage(split, tokens);
+    const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite;
+    if (longPromptPricing(model, prompt)) addUsage(split.longPrompt ??= noTokens(), tokens);
   }
   return split;
 }
 function noTokens() {
   return { in: 0, out: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0 };
 }
-function addUsage(into, usage) {
-  const created = usage.cache_creation_input_tokens ?? 0;
-  into.in += usage.input_tokens ?? 0;
-  into.out += usage.output_tokens ?? 0;
-  into.cacheWrite += created;
-  into.cacheWrite1h += Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, created);
-  into.cacheRead += usage.cache_read_input_tokens ?? 0;
+function addUsage(into, tokens) {
+  into.in += tokens.input;
+  into.out += tokens.output;
+  into.cacheWrite += tokens.cacheWrite;
+  into.cacheWrite1h += tokens.cacheWriteLong ?? 0;
+  into.cacheRead += tokens.cacheRead;
 }
 function addSplits(a, b) {
   const sum = {
@@ -1919,22 +1907,13 @@ function addSplits(a, b) {
 
 // src/shared/subagents.ts
 var SUBAGENT_SUMMARY_CAP = 400;
-var SUBAGENT_TOOLS = /* @__PURE__ */ new Set(["Task", "Agent"]);
-function blocksOf(rec) {
-  const content = rec.message?.content;
-  return Array.isArray(content) ? content.filter((b) => b && typeof b === "object") : [];
-}
 function dispatchIdsOf(rec) {
-  if (rec.type !== "assistant") return [];
-  return blocksOf(rec).flatMap(
-    (b) => b.type === "tool_use" && SUBAGENT_TOOLS.has(b.name ?? "") && typeof b.id === "string" ? [b.id] : []
-  );
+  if (rec.role !== "assistant") return [];
+  return rec.parts.flatMap((p) => p.kind === "toolCall" && p.dispatch && p.callId ? [p.callId] : []);
 }
 function resultIdsOf(rec) {
-  if (rec.type !== "user") return [];
-  return blocksOf(rec).flatMap(
-    (b) => b.type === "tool_result" && typeof b.tool_use_id === "string" ? [b.tool_use_id] : []
-  );
+  if (rec.role !== "user") return [];
+  return rec.parts.flatMap((p) => p.kind === "toolResult" && p.callId ? [p.callId] : []);
 }
 function emptySubagentFold() {
   return {
@@ -1965,87 +1944,42 @@ function cap(s) {
   return `${s.slice(0, SUBAGENT_SUMMARY_CAP - 1).replace(/[\uD800-\uDBFF]$/, "")}\u2026`;
 }
 function flatten(content) {
-  if (typeof content === "string") return content.replace(/\s+/g, " ").trim();
-  if (Array.isArray(content)) {
-    return content.map((block) => {
-      if (block && typeof block === "object") {
-        const text = block.text;
-        if (typeof text === "string") return text;
-      }
-      return "";
-    }).join(" ").replace(/\s+/g, " ").trim();
-  }
-  return "";
-}
-function str(value) {
-  return typeof value === "string" && value !== "" ? value : void 0;
-}
-var NOTIFICATION = /<task-notification>([\s\S]*?)<\/task-notification>/;
-var NOTIFIED_TOOL_USE = /<tool-use-id>([\s\S]*?)<\/tool-use-id>/g;
-var NOTIFIED_TASK_ID = /<task-id>([\s\S]*?)<\/task-id>/g;
-var NOTIFIED_STATUS = /<status>([\s\S]*?)<\/status>/;
-var NOTIFIED_SUMMARY = /<summary>([\s\S]*?)<\/summary>/;
-function notificationsOf(rec) {
-  const content = rec.message?.content;
-  const text = typeof content === "string" ? content : rec.attachment?.prompt;
-  if (typeof text !== "string" || !text.includes("<task-notification>")) return [];
-  const body = NOTIFICATION.exec(text)?.[1];
-  if (!body) return [];
-  const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-  if (Number.isNaN(ts)) return [];
-  const status = NOTIFIED_STATUS.exec(body)?.[1]?.trim();
-  const summary = str(NOTIFIED_SUMMARY.exec(body)?.[1]?.trim());
-  const toolUseIds = [...body.matchAll(NOTIFIED_TOOL_USE)].map((m) => str(m[1]?.trim())).filter(Boolean);
-  const taskIds = [...body.matchAll(NOTIFIED_TASK_ID)].map((m) => str(m[1]?.trim())).filter(Boolean);
-  const named = toolUseIds.length ? toolUseIds.map((id) => ({ toolUseId: id })) : taskIds.map((id) => ({ toolUseId: "", agentId: id }));
-  return named.map(({ toolUseId, agentId }) => ({
-    kind: "update",
-    toolUseId,
-    ...agentId ? { agentId } : {},
-    returnedAt: ts,
-    ...summary ? { returnedSummary: cap(summary) } : {},
-    // `completed` is the ordinary outcome; `stopped`, `killed` and `failed` are
-    // the runtime saying it did not, so they are reported rather than smoothed.
-    ...status !== void 0 && status !== "completed" ? { failed: true } : {}
-  }));
+  return content.replace(/\s+/g, " ").trim();
 }
 function spawnEventsOf(rec) {
   const events = [];
-  events.push(...notificationsOf(rec));
-  const content = rec.message?.content;
-  if (!Array.isArray(content)) return events;
-  const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-  if (Number.isNaN(ts)) return events;
-  const raw = rec.toolUseResult;
-  const result = raw && typeof raw === "object" ? raw : void 0;
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const b = block;
-    if (rec.type === "assistant" && b.type === "tool_use" && SUBAGENT_TOOLS.has(b.name ?? "")) {
-      if (typeof b.id !== "string" || !rec.uuid) continue;
-      const input = b.input && typeof b.input === "object" ? b.input : {};
-      const spawn = { toolUseId: b.id, siblingGroup: rec.uuid, queuedAt: ts };
-      const name = str(input.name);
-      const description = str(input.description);
-      const agentType = str(input.subagent_type);
-      const model = str(input.model);
-      if (name) spawn.name = name;
-      if (description) spawn.description = description;
-      if (agentType) spawn.agentType = agentType;
-      if (model) spawn.model = model;
-      events.push({ kind: "dispatch", spawn });
-    } else if (rec.type === "user" && b.type === "tool_result" && typeof b.tool_use_id === "string") {
-      if (result?.status === "teammate_spawned" || typeof result?.teammate_id === "string" || typeof result?.runId === "string") {
-        events.push({ kind: "retract", toolUseId: b.tool_use_id });
+  if (rec.ts === void 0) return events;
+  const ts = rec.ts;
+  for (const notice of rec.notices ?? []) {
+    events.push({
+      kind: "update",
+      // Empty when the notice names its subagent by agent id instead; resolved in applySpawnEvents.
+      toolUseId: notice.callId ?? "",
+      ...notice.agentId ? { agentId: notice.agentId } : {},
+      returnedAt: ts,
+      ...notice.summary ? { returnedSummary: cap(notice.summary) } : {},
+      ...notice.failed ? { failed: true } : {}
+    });
+  }
+  for (const part of rec.parts) {
+    if (rec.role === "assistant" && part.kind === "toolCall" && part.dispatch) {
+      if (!part.callId || !rec.id) continue;
+      events.push({
+        kind: "dispatch",
+        spawn: { toolUseId: part.callId, siblingGroup: rec.id, queuedAt: ts, ...part.dispatch }
+      });
+    } else if (rec.role === "user" && part.kind === "toolResult" && part.callId) {
+      if (part.spawn?.notSubagent) {
+        events.push({ kind: "retract", toolUseId: part.callId });
         continue;
       }
-      const agentId = str(result?.agentId);
-      const launched = result?.status === "async_launched" || result?.isAsync === true;
+      const agentId = part.spawn?.agentId;
       events.push({
         kind: "update",
-        toolUseId: b.tool_use_id,
+        toolUseId: part.callId,
         ...agentId ? { agentId } : {},
-        ...launched ? {} : { returnedAt: ts, content: b.content, failed: b.is_error === true }
+        // '""' is what the adapter writes for a result with no content, which has never had a summary.
+        ...part.spawn?.launched ? {} : { returnedAt: ts, content: part.text === '""' ? "" : part.text, failed: part.error === true }
       });
     }
   }
@@ -2078,26 +2012,22 @@ function applySpawnEvents(fold, events) {
   }
 }
 function bearsContext(rec) {
-  if (rec.type === "system") return rec.subtype === "compact_boundary";
-  return rec.type === "assistant" && rec.isApiErrorMessage !== true && rec.message?.usage != null;
+  if (rec.compaction !== void 0) return true;
+  return rec.role === "assistant" && !rec.flags?.apiError && rec.call != null;
 }
 function foldSubagentRecords(fold, records) {
   let moved = false;
   for (const rec of records) {
     fold.records++;
-    const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-    if (!Number.isNaN(ts)) {
-      if (fold.startedAt === void 0 || ts < fold.startedAt) fold.startedAt = ts;
-      if (fold.lastAt === void 0 || ts > fold.lastAt) fold.lastAt = ts;
+    if (rec.ts !== void 0) {
+      if (fold.startedAt === void 0 || rec.ts < fold.startedAt) fold.startedAt = rec.ts;
+      if (fold.lastAt === void 0 || rec.ts > fold.lastAt) fold.lastAt = rec.ts;
     }
-    const content = rec.message?.content;
-    if (rec.type === "assistant" && Array.isArray(content)) {
-      for (const block of content) {
-        if (!block || typeof block !== "object") continue;
-        const b = block;
-        if (b.type === "tool_use") fold.toolCalls++;
-        else if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-          fold.summary = cap(b.text.replace(/\s+/g, " ").trim());
+    if (rec.role === "assistant") {
+      for (const part of rec.parts) {
+        if (part.kind === "toolCall") fold.toolCalls++;
+        else if (part.kind === "text" && part.text.trim()) {
+          fold.summary = cap(part.text.replace(/\s+/g, " ").trim());
         }
       }
     }
@@ -2106,7 +2036,7 @@ function foldSubagentRecords(fold, records) {
   }
   for (const u of usageRecordsOf(records)) {
     const best = fold.usage.get(u.messageId);
-    if (!best || u.usage.output_tokens > best.usage.output_tokens) fold.usage.set(u.messageId, u);
+    if (!best || u.tokens.output > best.tokens.output) fold.usage.set(u.messageId, u);
   }
   if (moved) fold.contextTokens = contextOccupancy(records);
 }
@@ -2174,6 +2104,815 @@ function buildSubagentTree(roots, facts) {
 // src/server/plan.ts
 import { readFileSync, statSync } from "node:fs";
 
+// src/shared/roster.ts
+var ROLE_MAX = 80;
+function typeFromSidecar(meta) {
+  if (!meta) return "";
+  return meta.agentType && meta.agentType !== meta.name ? meta.agentType : "";
+}
+function roleOf(meta, prompt) {
+  const described = meta?.description?.trim();
+  if (described) return described;
+  const flat = (prompt ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > ROLE_MAX ? `${flat.slice(0, ROLE_MAX)}\u2026` : flat;
+}
+function buildRoster(config, sidecars) {
+  const byName = new Map(sidecars.map((s) => [s.meta.name, s]));
+  const roster = [];
+  const claimed = /* @__PURE__ */ new Set();
+  for (const member of config?.members ?? []) {
+    const sidecar = byName.get(member.name);
+    roster.push({
+      name: member.name,
+      agentId: member.agentId,
+      isLead: member.agentId === config?.leadAgentId,
+      agentType: member.agentType ?? typeFromSidecar(sidecar?.meta),
+      rawModel: member.model ?? sidecar?.meta.model,
+      role: roleOf(sidecar?.meta, member.prompt),
+      color: member.color ?? sidecar?.meta.color,
+      joinedAt: member.joinedAt,
+      transcriptPath: sidecar?.transcriptPath
+    });
+    claimed.add(member.name);
+  }
+  for (const sidecar of sidecars) {
+    if (claimed.has(sidecar.meta.name)) continue;
+    roster.push({
+      name: sidecar.meta.name,
+      agentId: `${sidecar.meta.name}@${sidecar.meta.teamName}`,
+      isLead: false,
+      agentType: typeFromSidecar(sidecar.meta),
+      rawModel: sidecar.meta.model,
+      role: roleOf(sidecar.meta, void 0),
+      color: sidecar.meta.color,
+      joinedAt: 0,
+      transcriptPath: sidecar.transcriptPath
+    });
+  }
+  return roster;
+}
+
+// src/shared/domain.ts
+var DIFF_LINES_CAP = 300;
+var DIFF_LINE_TEXT_CAP = 200;
+var CONSOLE_SENDER = "console";
+var WORKFLOW_BURN_SAMPLES = 60;
+
+// src/shared/mailbox.ts
+var PROTOCOL_TYPES = /* @__PURE__ */ new Set([
+  "task_assignment",
+  "task_completed",
+  "idle_notification",
+  "plan_approval_request",
+  "plan_approval_response",
+  "permission_request",
+  "permission_response",
+  "shutdown_request",
+  "shutdown_approved",
+  "shutdown_rejected",
+  "mode_set_request",
+  "teammate_terminated"
+]);
+var FRAME_RE = /<teammate-message\s+([^>]*?)>\r?\n?([\s\S]*?)\r?\n?<\/teammate-message>/g;
+var ATTR_RE = /(\w+)="([^"]*)"/g;
+function fnv1a32(seed) {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function synthMsgId(from, text, ts) {
+  return `bk-${fnv1a32(`${from}\0${text}\0${ts}`)}`;
+}
+function detectProtocol(text) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return void 0;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return void 0;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
+  const data = parsed;
+  const type = data.type;
+  if (typeof type !== "string" || !PROTOCOL_TYPES.has(type)) return void 0;
+  return { type, data };
+}
+function parseInboxEntry(e, to) {
+  const parsedTs = Date.parse(e.timestamp);
+  const ts = Number.isNaN(parsedTs) ? 0 : parsedTs;
+  return {
+    msgId: e.msg_id ?? synthMsgId(e.from, e.text, ts),
+    from: e.from,
+    to,
+    text: e.text,
+    summary: e.summary,
+    ts,
+    tsIsDelivery: false,
+    read: e.read === true,
+    color: e.color,
+    protocol: detectProtocol(e.text)
+  };
+}
+function parseTeammateFrames(text, deliveredAt, to) {
+  const out = [];
+  FRAME_RE.lastIndex = 0;
+  let frame2;
+  while ((frame2 = FRAME_RE.exec(text)) !== null) {
+    const attrs = {};
+    ATTR_RE.lastIndex = 0;
+    let attr;
+    while ((attr = ATTR_RE.exec(frame2[1])) !== null) attrs[attr[1]] = attr[2];
+    const from = attrs.teammate_id;
+    if (!from) continue;
+    const body = frame2[2];
+    out.push({
+      msgId: synthMsgId(from, body, deliveredAt),
+      from,
+      to,
+      text: body,
+      summary: attrs.summary,
+      ts: deliveredAt,
+      tsIsDelivery: true,
+      // A frame in the recipient's own transcript is the message inside its
+      // context window: it was drained at that turn boundary by definition.
+      read: true,
+      color: attrs.color,
+      protocol: detectProtocol(body)
+    });
+  }
+  return out;
+}
+function splitTeammateDelivery(text) {
+  const parts = [];
+  FRAME_RE.lastIndex = 0;
+  let at = 0;
+  let frame2;
+  while ((frame2 = FRAME_RE.exec(text)) !== null) {
+    const attrs = {};
+    ATTR_RE.lastIndex = 0;
+    let attr;
+    while ((attr = ATTR_RE.exec(frame2[1])) !== null) attrs[attr[1]] = attr[2];
+    if (frame2.index > at) parts.push({ text: text.slice(at, frame2.index) });
+    parts.push(attrs.teammate_id ? { from: attrs.teammate_id, text: frame2[2] } : { text: frame2[2] });
+    at = frame2.index + frame2[0].length;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at) });
+  return parts.length > 0 ? parts : [{ text }];
+}
+function contentKey(m) {
+  return `${m.from}\0${m.to}\0${m.text}`;
+}
+function mergeMail(existing, incoming) {
+  const all = [...existing, ...incoming];
+  const ordered = [...all.filter((m) => !m.tsIsDelivery), ...all.filter((m) => m.tsIsDelivery)];
+  const canonicalId = /* @__PURE__ */ new Map();
+  const kept = /* @__PURE__ */ new Map();
+  for (const message of ordered) {
+    const key2 = contentKey(message);
+    const id = canonicalId.get(key2) ?? message.msgId;
+    canonicalId.set(key2, id);
+    const previous = kept.get(id);
+    if (!previous) {
+      kept.set(id, { ...message, msgId: id });
+      continue;
+    }
+    const read = previous.read || message.read;
+    if (previous.tsIsDelivery && !message.tsIsDelivery) kept.set(id, { ...message, msgId: id, read });
+    else if (read !== previous.read) kept.set(id, { ...previous, read });
+  }
+  return [...kept.values()].sort((a, b) => a.ts - b.ts);
+}
+
+// src/shared/transcript.ts
+var TRANSCRIPT_TEXT_CAP = 1e3;
+var INDENT = /^[^\S\n]*/;
+function tidy(s) {
+  return s.split("\n").map((line) => {
+    const indent = INDENT.exec(line)[0];
+    const body = line.slice(indent.length).replace(/[^\S\n]+/g, " ").trimEnd();
+    return body ? indent + body : "";
+  }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function capText(s) {
+  if (s.length <= TRANSCRIPT_TEXT_CAP) return s;
+  return `${s.slice(0, TRANSCRIPT_TEXT_CAP - 1).replace(/[\uD800-\uDBFF]$/, "")}\u2026`;
+}
+function lineDiff(oldText, newText) {
+  const oldLines = oldText.split("\n");
+  const newLines = newText.split("\n");
+  const n = oldLines.length;
+  const m = newLines.length;
+  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i2 = n - 1; i2 >= 0; i2--) {
+    for (let j2 = m - 1; j2 >= 0; j2--) {
+      dp[i2][j2] = oldLines[i2] === newLines[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
+    }
+  }
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (oldLines[i] === newLines[j]) {
+      ops.push({ sign: " ", text: oldLines[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push({ sign: "-", text: oldLines[i] });
+      i++;
+    } else {
+      ops.push({ sign: "+", text: newLines[j] });
+      j++;
+    }
+  }
+  while (i < n) ops.push({ sign: "-", text: oldLines[i++] });
+  while (j < m) ops.push({ sign: "+", text: newLines[j++] });
+  return ops;
+}
+var LCS_CELL_BUDGET = 5e5;
+function diffOfEdit(edit, agent, ts) {
+  let ops;
+  if ("before" in edit) {
+    const oldText = edit.before;
+    const newText = edit.after;
+    ops = (oldText.split("\n").length + 1) * (newText.split("\n").length + 1) <= LCS_CELL_BUDGET ? lineDiff(oldText, newText) : [
+      ...oldText.split("\n").map((text) => ({ sign: "-", text })),
+      ...newText.split("\n").map((text) => ({ sign: "+", text }))
+    ];
+  } else if ("content" in edit) {
+    ops = edit.content.split("\n").map((text) => ({ sign: "+", text }));
+  } else {
+    return void 0;
+  }
+  const added = ops.filter((o) => o.sign === "+").length;
+  const removed = ops.filter((o) => o.sign === "-").length;
+  const lineCapped = ops.length > DIFF_LINES_CAP;
+  const kept = lineCapped ? ops.slice(0, DIFF_LINES_CAP) : ops;
+  let textCapped = false;
+  let oldLine = 1;
+  let newLine = 1;
+  const lines = kept.map(({ sign, text }) => {
+    const oldLineNo = sign === "+" ? null : oldLine;
+    const newLineNo = sign === "-" ? null : newLine;
+    if (sign !== "+") oldLine++;
+    if (sign !== "-") newLine++;
+    let shown = text;
+    if (shown.length > DIFF_LINE_TEXT_CAP) {
+      textCapped = true;
+      shown = `${shown.slice(0, DIFF_LINE_TEXT_CAP - 1)}\u2026`;
+    }
+    return { sign, oldLineNo, newLineNo, text: shown };
+  });
+  const oldCount = lines.filter((l) => l.sign !== "+").length;
+  const newCount = lines.filter((l) => l.sign !== "-").length;
+  const hunk = { header: `@@ -1,${oldCount} +1,${newCount} @@`, lines };
+  const diff = { path: edit.path, added, removed, agent, ts, hunks: [hunk] };
+  if (lineCapped || textCapped) diff.truncated = true;
+  return diff;
+}
+function deliveryDrafts(content) {
+  const drafts = [];
+  for (const part of splitTeammateDelivery(content)) {
+    const text = tidy(part.text);
+    if (!text) continue;
+    const marker = markerForUserText(part.text);
+    if (part.from === void 0) {
+      drafts.push({ marker, text });
+      continue;
+    }
+    drafts.push({ marker: marker === "\u276F" ? "\u2709" : marker, text, sender: part.from });
+  }
+  return drafts;
+}
+function isPromptTurn(rec) {
+  if (rec.role !== "user") return false;
+  return rec.parts.some((part) => {
+    if (part.kind !== "text") return false;
+    if (!part.delivered) return tidy(part.text) !== "";
+    return splitTeammateDelivery(part.text).some(
+      (piece) => piece.from === void 0 && tidy(piece.text) !== "" && markerForUserText(piece.text) === "\u276F"
+    );
+  });
+}
+function markerForUserText(body) {
+  const trimmed = body.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const frame2 = JSON.parse(trimmed);
+      if (frame2.type === "idle_notification") return "\u25CB";
+      if (typeof frame2.type === "string" && frame2.type.endsWith("_request")) return "\u25B2";
+    } catch {
+    }
+  }
+  return "\u276F";
+}
+function markerForResult(text, isError) {
+  if (isError) return "\u2717";
+  if (/\b\d+ insertions?\(\+\)|\b\d+ deletions?\(-\)/.test(text)) return "+";
+  if (/^(error|warning|failed|found \d+)/i.test(text)) return "!";
+  if (/^(updated|created|wrote|applied|added|completed|done|success)/i.test(text)) return "\u2713";
+  return "\u23BF";
+}
+var DECLINE_MESSAGE = "User declined to answer";
+function draftsOf(rec, agent = "") {
+  if (!rec.id || rec.ts === void 0) return null;
+  const ts = rec.ts;
+  const drafts = [];
+  if (rec.role === "user") {
+    for (const part of rec.parts) {
+      if (part.kind === "toolResult") {
+        const text = tidy(part.text);
+        if (part.answers) drafts.push({ marker: "\u23BF", text: "User answered Claude's questions:", answers: part.answers });
+        else if (text === DECLINE_MESSAGE) drafts.push({ marker: "\u23BF", text: "User declined to answer \xB7 wants to chat" });
+        else if (text) drafts.push({ marker: markerForResult(text, part.error === true), text });
+      } else if (part.kind === "text") {
+        if (part.delivered) {
+          for (const draft of deliveryDrafts(part.text)) drafts.push(draft);
+        } else {
+          const text = tidy(part.text);
+          if (text) drafts.push({ marker: "\u276F", text });
+        }
+      }
+    }
+  } else if (rec.role === "assistant") {
+    for (const part of rec.parts) {
+      if (part.kind === "text") {
+        const text = tidy(part.text);
+        if (text) drafts.push({ marker: "\u23FA", text });
+      } else if (part.kind === "toolCall") {
+        const edit = part.edits?.[0];
+        const diff = edit ? diffOfEdit(edit, agent, ts) : void 0;
+        const draft = { marker: "\u23FA", text: part.label };
+        if (diff) draft.diff = diff;
+        drafts.push(draft);
+      }
+    }
+  }
+  return { ts, drafts };
+}
+function toTranscriptLines(rec, agent = "") {
+  const built = draftsOf(rec, agent);
+  if (!built) return [];
+  return built.drafts.map((draft, i) => ({
+    id: `${rec.id}#${i}`,
+    marker: draft.marker,
+    text: capText(draft.text),
+    ts: built.ts,
+    ...draft.diff ? { diff: draft.diff } : {},
+    ...draft.sender ? { sender: draft.sender } : {},
+    ...draft.answers ? { answers: draft.answers } : {}
+  }));
+}
+function toolErrorsOf(rec) {
+  if (rec.role !== "user") return [];
+  const out = [];
+  for (const part of rec.parts) {
+    if (part.kind !== "toolResult" || !part.error) continue;
+    const text = tidy(part.text);
+    if (text && text !== DECLINE_MESSAGE) out.push(capText(text.replace(/\s+/g, " ").trim()));
+  }
+  return out;
+}
+function fullLineText(rec, index) {
+  return draftsOf(rec)?.drafts[index]?.text;
+}
+function currentToolOf(rec) {
+  if (rec.role !== "assistant") return void 0;
+  let found;
+  for (const part of rec.parts) if (part.kind === "toolCall") found = part.label;
+  return found;
+}
+
+// src/shared/status.ts
+var AGENT_STALE_MS = 30 * 60 * 1e3;
+var LOG_CLOCK_SKEW_MS = 5 * 60 * 1e3;
+function isWallClockLog(mtimeMs, lastRecordTs) {
+  if (mtimeMs === void 0 || lastRecordTs <= 0) return false;
+  return Math.abs(mtimeMs - lastRecordTs) <= LOG_CLOCK_SKEW_MS;
+}
+function deriveTaskState(raw, task, agents) {
+  if (raw === "completed") return "completed";
+  const owner = task.owner ? agents.find((a) => a.name === task.owner) : void 0;
+  if (owner?.status === "plan_pending") return "plan_pending";
+  if (owner?.status === "failed") return "failed";
+  if (owner?.status === "blocked") return "blocked";
+  if (raw === "pending" && task.blockedBy.length > 0) return "blocked";
+  return raw;
+}
+
+// src/server/project.ts
+var PROJECTED_TRANSCRIPT_LINES = 60;
+var MARK_TEXT_CAP = 120;
+function recordsOf(payload) {
+  const recs = payload && typeof payload === "object" ? payload.records : void 0;
+  if (!Array.isArray(recs)) return [];
+  return recs.filter(
+    (r) => r !== null && typeof r === "object" && Array.isArray(r.parts)
+  );
+}
+function lastAssistantModel(records) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const m = records[i].model;
+    if (records[i].role === "assistant" && m) return m;
+  }
+  return void 0;
+}
+var lineMemo = /* @__PURE__ */ new WeakMap();
+function timelineOf(changes) {
+  changes.sort((a, b) => a.ts - b.ts);
+  const out = [];
+  for (const c of changes) if (c.phase !== out[out.length - 1]?.phase) out.push(c);
+  return out;
+}
+function waitingLine(card, ts) {
+  const n = card.questions?.length ?? 0;
+  return { id: `${card.id}#waiting`, marker: "\u23BF", text: `waiting on you \xB7 ${n} question${n === 1 ? "" : "s"}`, ts };
+}
+function linesOf(rec, agent) {
+  const byAgent = lineMemo.get(rec) ?? /* @__PURE__ */ new Map();
+  let lines = byAgent.get(agent);
+  if (!lines) {
+    lines = toTranscriptLines(rec, agent);
+    byAgent.set(agent, lines);
+    lineMemo.set(rec, byAgent);
+  }
+  return lines;
+}
+var NO_TOOL = /* @__PURE__ */ Symbol("no tool");
+var toolMemo = /* @__PURE__ */ new WeakMap();
+function toolOf(rec) {
+  const hit = toolMemo.get(rec);
+  if (hit !== void 0) return hit === NO_TOOL ? void 0 : hit;
+  const tool = currentToolOf(rec);
+  toolMemo.set(rec, tool ?? NO_TOOL);
+  return tool;
+}
+var spawnMemo = /* @__PURE__ */ new WeakMap();
+function spawnEventsFor(rec) {
+  let events = spawnMemo.get(rec);
+  if (events === void 0) {
+    events = spawnEventsOf(rec);
+    spawnMemo.set(rec, events);
+  }
+  return events;
+}
+function transcriptHistory(events, agent) {
+  const records = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const ev of events) {
+    if (ev.kind !== "transcript") continue;
+    const p = ev.payload;
+    if (p.agent !== agent) continue;
+    if (p.fromStart) {
+      records.length = 0;
+      seen.clear();
+    }
+    for (const rec of recordsOf(p)) {
+      const key2 = rec.id;
+      if (key2 && seen.has(key2)) continue;
+      if (key2) seen.add(key2);
+      records.push(rec);
+    }
+  }
+  const lines = [];
+  for (const rec of records) lines.push(...linesOf(rec, agent));
+  return lines;
+}
+function transcriptLineText(events, agent, id) {
+  const hash = id.lastIndexOf("#");
+  if (hash <= 0) return void 0;
+  const recordId = id.slice(0, hash);
+  const suffix = id.slice(hash + 1);
+  if (!/^\d+$/.test(suffix)) return void 0;
+  const index = Number(suffix);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.kind !== "transcript") continue;
+    const p = ev.payload;
+    if (p.agent !== agent) continue;
+    for (const rec of recordsOf(p)) {
+      if (rec.id !== recordId) continue;
+      return fullLineText(rec, index);
+    }
+  }
+  return void 0;
+}
+function project(events, readOnly, now = Date.now()) {
+  let config = null;
+  let sidecars = [];
+  let branch;
+  let sessionName;
+  let rateLimits;
+  const billedCostUsd = /* @__PURE__ */ new Map();
+  const records = /* @__PURE__ */ new Map();
+  const seenRecords = /* @__PURE__ */ new Map();
+  const tasksRaw = /* @__PURE__ */ new Map();
+  const unread = /* @__PURE__ */ new Map();
+  const substatus = /* @__PURE__ */ new Map();
+  const currentTool = /* @__PURE__ */ new Map();
+  const errors = /* @__PURE__ */ new Map();
+  const lastActivity = /* @__PURE__ */ new Map();
+  const logClock = /* @__PURE__ */ new Map();
+  const needsYou = /* @__PURE__ */ new Map();
+  const cardAt = /* @__PURE__ */ new Map();
+  const usageTotals = /* @__PURE__ */ new Map();
+  const spawnFolds = /* @__PURE__ */ new Map();
+  const subagentFacts = /* @__PURE__ */ new Map();
+  let mail = [];
+  const phases = /* @__PURE__ */ new Map();
+  const phase = (agent, ts, p) => {
+    const list = phases.get(agent) ?? [];
+    list.push({ ts, phase: p });
+    phases.set(agent, list);
+  };
+  const bump = (agent, ts) => {
+    if (ts > (lastActivity.get(agent) ?? -1)) lastActivity.set(agent, ts);
+    phase(agent, ts, "working");
+  };
+  const marks = /* @__PURE__ */ new Map();
+  const mark = (agent, ts, kind, text) => {
+    const list = marks.get(agent) ?? [];
+    list.push({ ts, kind, text: text.slice(0, MARK_TEXT_CAP) });
+    marks.set(agent, list);
+  };
+  const lastIdle = /* @__PURE__ */ new Map();
+  const idleAt = (agent, ts) => {
+    if (ts > (lastIdle.get(agent) ?? -1)) lastIdle.set(agent, ts);
+    phase(agent, ts, "idle");
+  };
+  for (const ev of events) {
+    switch (ev.kind) {
+      case "roster": {
+        const p = ev.payload;
+        if (p.config) config = p.config;
+        if (p.sidecars && p.sidecars.length > 0) sidecars = p.sidecars;
+        break;
+      }
+      case "transcript": {
+        const p = ev.payload;
+        if (p.totals) usageTotals.set(p.agent, p.totals);
+        if (p.mtimeMs !== void 0) logClock.set(p.agent, p.mtimeMs);
+        if (p.fromStart) {
+          records.set(p.agent, []);
+          seenRecords.set(p.agent, /* @__PURE__ */ new Set());
+          spawnFolds.set(p.agent, emptySubagentFold());
+        }
+        const list = records.get(p.agent) ?? [];
+        const seen = seenRecords.get(p.agent) ?? /* @__PURE__ */ new Set();
+        const spawns = spawnFolds.get(p.agent) ?? emptySubagentFold();
+        for (const rec of recordsOf(p)) {
+          const key2 = rec.id;
+          if (key2 && seen.has(key2)) continue;
+          if (key2) seen.add(key2);
+          list.push(rec);
+          const tool = toolOf(rec);
+          if (tool) currentTool.set(p.agent, tool);
+          else if (rec.flags?.toolDone) currentTool.set(p.agent, void 0);
+          if (rec.role === "assistant") {
+            if (rec.flags?.apiError) {
+              errors.set(p.agent, linesOf(rec, p.agent)[0]?.text ?? "api error");
+            } else {
+              errors.delete(p.agent);
+            }
+          }
+          applySpawnEvents(spawns, spawnEventsFor(rec));
+          if (rec.ts !== void 0 && !rec.flags?.afterStop) bump(p.agent, rec.ts);
+          if (rec.ts !== void 0) for (const text of toolErrorsOf(rec)) mark(p.agent, rec.ts, "tool_error", text);
+        }
+        records.set(p.agent, list);
+        seenRecords.set(p.agent, seen);
+        spawnFolds.set(p.agent, spawns);
+        break;
+      }
+      case "subagent": {
+        const p = ev.payload;
+        const held = subagentFacts.get(p.toolUseId)?.digest;
+        if (p.digest.records === 0 && held && held.records > 0) break;
+        subagentFacts.set(p.toolUseId, {
+          agentId: p.agentId,
+          meta: p.meta,
+          digest: p.digest
+        });
+        break;
+      }
+      case "task": {
+        const p = ev.payload;
+        const prev = tasksRaw.get(p.id);
+        if (prev) {
+          const label = `${p.id} \xB7 ${p.subject}`;
+          if (p.status === "in_progress" && prev.status !== "in_progress" && p.owner) mark(p.owner, ev.ts, "claimed", label);
+          const closer = p.owner ?? prev.owner;
+          if (p.status === "completed" && prev.status !== "completed" && closer) mark(closer, ev.ts, "closed", label);
+        }
+        tasksRaw.set(p.id, p);
+        break;
+      }
+      case "task-removed": {
+        tasksRaw.delete(ev.payload.id);
+        break;
+      }
+      case "mail": {
+        const p = ev.payload;
+        if (p.source === "inbox") {
+          mail = mergeMail(mail, p.entries.map((e) => parseInboxEntry(e, p.to)));
+          unread.set(p.to, p.entries.filter((e) => e.read === false).length);
+        } else {
+          mail = mergeMail(mail, parseTeammateFrames(p.text, p.deliveredAt, p.to));
+        }
+        break;
+      }
+      case "hook": {
+        const p = ev.payload;
+        if (p.event === "PreToolUse" && p.toolName) currentTool.set(p.agent, p.toolName);
+        if (p.event === "PostToolUse") currentTool.set(p.agent, void 0);
+        if (p.error) errors.set(p.agent, p.error);
+        if (p.event === "Stop") idleAt(p.agent, ev.ts);
+        else if (p.event !== "Notification" && p.event !== "SessionEnd") bump(p.agent, ev.ts);
+        break;
+      }
+      case "statusline": {
+        const p = ev.payload;
+        if (p.totalCostUsd !== void 0 && ev.agent) billedCostUsd.set(ev.agent, p.totalCostUsd);
+        if (p.branch) branch = p.branch;
+        if (p.sessionName) sessionName = p.sessionName;
+        if (p.fiveHourPct !== void 0 || p.sevenDayPct !== void 0) {
+          rateLimits = {
+            fiveHourPct: p.fiveHourPct ?? 0,
+            sevenDayPct: p.sevenDayPct ?? 0,
+            resetsAt: p.resetsAt
+          };
+        }
+        break;
+      }
+      case "substatus": {
+        const p = ev.payload;
+        substatus.set(p.agent, { ...substatus.get(p.agent), ...p });
+        break;
+      }
+      case "needsyou": {
+        const item = ev.payload;
+        needsYou.set(item.id, item);
+        cardAt.set(item.id, ev.ts);
+        phase(item.agent, ev.ts, "waiting");
+        break;
+      }
+      case "needsyou-resolved": {
+        needsYou.delete(ev.payload.id);
+        break;
+      }
+    }
+  }
+  for (const m of mail) if (m.protocol?.type === "idle_notification") idleAt(m.from, m.ts);
+  let latestActivity = -1;
+  for (const ts of lastActivity.values()) if (ts > latestActivity) latestActivity = ts;
+  const cards = [...needsYou.values()].filter(
+    (c) => c.expiresAt === void 0 || c.expiresAt > Date.now()
+  );
+  let totalTokens = 0;
+  const liveMembers = config ? new Set(config.members.map((m) => m.name)) : null;
+  const firstRecordAt = (recs) => {
+    for (const rec of recs ?? []) {
+      if (rec.ts !== void 0) return rec.ts;
+    }
+    return void 0;
+  };
+  const roster = buildRoster(config, sidecars);
+  const soloLead = roster.length === 0 ? [...records.keys()][0] : void 0;
+  if (soloLead !== void 0) {
+    roster.push({
+      name: soloLead,
+      agentId: soloLead,
+      isLead: true,
+      agentType: "",
+      role: "",
+      // Its own first record, not 0: there is no config.json to carry a
+      // createdAt here, and an epoch joinedAt rendered as `496798h 13m` in
+      // both the column header and the bar.
+      joinedAt: firstRecordAt(records.get(soloLead)) ?? 0
+    });
+  }
+  const agents = roster.map((id) => {
+    const recs = records.get(id.name) ?? [];
+    const sub = substatus.get(id.name);
+    const resolved = resolveModel(lastAssistantModel(recs) ?? sub?.model ?? id.rawModel);
+    const carried = usageTotals.get(id.name);
+    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs));
+    totalTokens += carried ? carried.tokens : tokensOf(usage);
+    const tail = [];
+    let have = 0;
+    for (let i = recs.length - 1; i >= 0 && have < PROJECTED_TRANSCRIPT_LINES; i--) {
+      const some = linesOf(recs[i], id.name);
+      if (some.length === 0) continue;
+      tail.push(some);
+      have += some.length;
+    }
+    const lines = [];
+    for (let i = tail.length - 1; i >= 0; i--) for (const line of tail[i]) lines.push(line);
+    const asking = cards.find((c) => c.agent === id.name && (c.questions?.length ?? 0) > 0);
+    let status = "working";
+    if (id.name !== soloLead && (!liveMembers || !liveMembers.has(id.name))) status = "departed";
+    else if (errors.has(id.name)) status = "failed";
+    else if (cards.some((c) => c.agent === id.name && c.kind === "plan")) status = "plan_pending";
+    else if (asking) status = "asking";
+    else {
+      const act = lastActivity.get(id.name) ?? -1;
+      const idle = lastIdle.get(id.name) ?? -1;
+      if (act < 0 || idle >= act) status = "idle";
+      else if (latestActivity - act > AGENT_STALE_MS) status = "departed";
+      else if (isWallClockLog(logClock.get(id.name), act) && now - act > AGENT_STALE_MS) {
+        status = "idle";
+      }
+    }
+    return {
+      name: id.name,
+      agentId: id.agentId,
+      isLead: id.isLead,
+      agentType: id.agentType,
+      model: resolved.canonical,
+      role: id.role,
+      color: id.color,
+      status,
+      currentTool: currentTool.get(id.name),
+      turns: recs.reduce((n, rec) => n + (isPromptTurn(rec) ? 1 : 0), 0),
+      turnStartedAt: recs.reduce((at, rec) => {
+        if (!isPromptTurn(rec)) return at;
+        return rec.ts ?? at;
+      }, void 0),
+      contextTokens: sub?.tokenCount ?? contextOccupancy(recs),
+      contextLimit: resolved.window,
+      compactAt: resolved.compactAt,
+      costUsd: carried ? carried.costUsd : totalCost(usage),
+      tokenSplit: carried ? carried.split : splitTok(usage),
+      startedAt: id.joinedAt,
+      timeline: timelineOf(phases.get(id.name) ?? []),
+      marks: (marks.get(id.name) ?? []).sort((a, b) => a.ts - b.ts),
+      transcript: asking ? [...lines.slice(-PROJECTED_TRANSCRIPT_LINES), waitingLine(asking, cardAt.get(asking.id) ?? 0)] : lines.slice(-PROJECTED_TRANSCRIPT_LINES),
+      unread: unread.get(id.name) ?? 0,
+      error: errors.get(id.name)
+    };
+  });
+  const tasks = [...tasksRaw.values()].map((t) => {
+    const blockedBy = t.blockedBy ?? [];
+    const openBlockedBy = blockedBy.filter((id) => tasksRaw.get(id)?.status !== "completed");
+    return {
+      id: t.id,
+      subject: t.subject,
+      description: t.description,
+      activeForm: t.activeForm,
+      owner: t.owner,
+      state: deriveTaskState(t.status, { owner: t.owner, blockedBy: openBlockedBy }, agents),
+      blocks: t.blocks ?? [],
+      blockedBy,
+      openBlockedBy,
+      metadata: t.metadata
+    };
+  });
+  for (const agent of agents) {
+    if (agent.status !== "working") continue;
+    const owned = tasks.filter((t) => t.owner === agent.name);
+    if (owned.some((t) => t.state === "in_progress")) continue;
+    if (owned.some((t) => t.state === "blocked")) agent.status = "blocked";
+  }
+  const subagents = buildSubagentTree(
+    agents.map((a) => ({ agent: a.name, spawns: spawnFolds.get(a.name)?.spawns ?? [] })),
+    subagentFacts
+  );
+  let taskCallTokens = 0;
+  let taskCallCostUsd = 0;
+  for (const { digest } of subagentFacts.values()) {
+    if (!digest || digest.costUsd === void 0) continue;
+    taskCallTokens += digest.tokens;
+    taskCallCostUsd += digest.costUsd;
+  }
+  const leadMember = config?.members.find((m) => m.agentId === config.leadAgentId) ?? config?.members[0];
+  const transcriptCostUsd = agents.reduce((sum, a) => sum + a.costUsd, 0) + taskCallCostUsd;
+  const billed = billedCostUsd.get(agents.find((a) => a.isLead)?.name ?? "");
+  const totalCostUsd = billed === void 0 ? transcriptCostUsd : Math.max(billed, transcriptCostUsd);
+  return {
+    teamName: config?.name ?? "",
+    sessionName,
+    leadSessionId: config?.leadSessionId ?? "",
+    branch,
+    folder: leadMember?.cwd,
+    // A config-less session has no createdAt, so the lead's own start stands in
+    // — the alternative is an elapsed measured from the epoch.
+    startedAt: config?.createdAt ?? agents.find((a) => a.isLead)?.startedAt ?? 0,
+    totalTokens: totalTokens + taskCallTokens,
+    totalCostUsd,
+    ...billed !== void 0 ? { unrecordedCostUsd: totalCostUsd - transcriptCostUsd } : {},
+    rateLimits,
+    agents,
+    tasks,
+    mail,
+    needsYou: cards,
+    readOnly,
+    ...Object.keys(subagents).length > 0 ? { subagents } : {}
+  };
+}
+
 // plugin/hooks/team.ts
 var TASK_HEADING = /^### Task (\d+): (.+)$/;
 var STEP = /^- \[[ x]\] \*\*Step/;
@@ -2216,13 +2955,10 @@ function sectionOf(text, n) {
 // src/server/plan.ts
 var PLAN_PATH = /\/docs\/team8\/plans\/[^/]+\.md$/;
 function planWriteOf(rec) {
-  const content = rec.message?.content;
-  if (!Array.isArray(content)) return void 0;
   let found;
-  for (const block of content) {
-    if (block.type !== "tool_use" || block.name !== "Write" && block.name !== "Edit") continue;
-    const file = block.input?.file_path;
-    if (typeof file === "string" && PLAN_PATH.test(file)) found = file;
+  for (const part of rec.parts) {
+    if (part.kind !== "toolCall") continue;
+    for (const edit of part.edits ?? []) if (PLAN_PATH.test(edit.path)) found = edit.path;
   }
   return found;
 }
@@ -2232,7 +2968,7 @@ function planPathOf(events, lead) {
     if (ev.kind !== "transcript") continue;
     const payload = ev.payload;
     if (payload.agent !== lead) continue;
-    for (const rec of payload.records) found = planWriteOf(rec) ?? found;
+    for (const rec of recordsOf(payload)) found = planWriteOf(rec) ?? found;
   }
   return found;
 }
@@ -2317,8 +3053,9 @@ function scratchLogPath(dbPath, runId) {
   return path2.join(runsDirFor(dbPath), `${runId}.jsonl`);
 }
 var STALE_LOG_MS = 30 * 24 * 60 * 60 * 1e3;
+var RECORD_FORMAT = 2;
 function encode(event, team) {
-  return `${JSON.stringify({ ...event, team })}
+  return `${JSON.stringify({ ...event, team, v: RECORD_FORMAT })}
 `;
 }
 function decode(line) {
@@ -2331,6 +3068,7 @@ function decode(line) {
   if (typeof raw?.seq !== "number" || typeof raw.ts !== "number" || typeof raw.kind !== "string") {
     return null;
   }
+  if (raw.kind === "transcript" && raw.v !== RECORD_FORMAT) return null;
   return {
     // A log written before the log was team-scoped has no `team`.
     team: typeof raw.team === "string" ? raw.team : "",
@@ -2351,10 +3089,6 @@ function toolUseIdOf(payload) {
   const id = payload && typeof payload === "object" ? payload.toolUseId : void 0;
   return typeof id === "string" ? id : void 0;
 }
-function recordCount(payload) {
-  const recs = payload && typeof payload === "object" ? payload.records : void 0;
-  return Array.isArray(recs) ? recs.length : 0;
-}
 function readsFromStart(payload) {
   return payload !== null && typeof payload === "object" && payload.fromStart === true;
 }
@@ -2365,13 +3099,8 @@ function totalsOf(payload) {
   const totals = payload && typeof payload === "object" ? payload.totals : void 0;
   return totals != null && typeof totals === "object" ? totals : void 0;
 }
-function recordsOf(payload) {
-  const recs = payload && typeof payload === "object" ? payload.records : void 0;
-  return Array.isArray(recs) ? recs : [];
-}
 function usageFrom(rows) {
-  const recs = [];
-  for (const e of rows) for (const r of recordsOf(e.payload)) if (r != null) recs.push(r);
+  const recs = rows.flatMap((e) => recordsOf(e.payload));
   const usage = dedupeUsage(usageRecordsOf(recs));
   return { costUsd: totalCost(usage), tokens: tokensOf(usage), split: splitTok(usage) };
 }
@@ -2426,10 +3155,10 @@ function transcriptDrops(events) {
       losing.add(agent);
       continue;
     }
-    const held = recordCount(e.payload);
+    const all = recordsOf(e.payload);
+    const held = all.length;
     const room = TRANSCRIPT_RECORDS_PER_AGENT - records;
     if (held > room) {
-      const all = recordsOf(e.payload);
       const cut = all.length - room;
       trimmed.set(e, withRecords(e, [...all.slice(0, cut).filter(isAnchor), ...all.slice(cut)]));
       keptRecords.set(agent, TRANSCRIPT_RECORDS_PER_AGENT);
@@ -2747,901 +3476,6 @@ function openStore(dbPath, team = "") {
   };
 }
 
-// src/shared/roster.ts
-var ROLE_MAX = 80;
-function typeFromSidecar(meta) {
-  if (!meta) return "";
-  return meta.agentType && meta.agentType !== meta.name ? meta.agentType : "";
-}
-function roleOf(meta, prompt) {
-  const described = meta?.description?.trim();
-  if (described) return described;
-  const flat = (prompt ?? "").replace(/\s+/g, " ").trim();
-  return flat.length > ROLE_MAX ? `${flat.slice(0, ROLE_MAX)}\u2026` : flat;
-}
-function buildRoster(config, sidecars) {
-  const byName = new Map(sidecars.map((s) => [s.meta.name, s]));
-  const roster = [];
-  const claimed = /* @__PURE__ */ new Set();
-  for (const member of config?.members ?? []) {
-    const sidecar = byName.get(member.name);
-    roster.push({
-      name: member.name,
-      agentId: member.agentId,
-      isLead: member.agentId === config?.leadAgentId,
-      agentType: member.agentType ?? typeFromSidecar(sidecar?.meta),
-      rawModel: member.model ?? sidecar?.meta.model,
-      role: roleOf(sidecar?.meta, member.prompt),
-      color: member.color ?? sidecar?.meta.color,
-      joinedAt: member.joinedAt,
-      transcriptPath: sidecar?.transcriptPath
-    });
-    claimed.add(member.name);
-  }
-  for (const sidecar of sidecars) {
-    if (claimed.has(sidecar.meta.name)) continue;
-    roster.push({
-      name: sidecar.meta.name,
-      agentId: `${sidecar.meta.name}@${sidecar.meta.teamName}`,
-      isLead: false,
-      agentType: typeFromSidecar(sidecar.meta),
-      rawModel: sidecar.meta.model,
-      role: roleOf(sidecar.meta, void 0),
-      color: sidecar.meta.color,
-      joinedAt: 0,
-      transcriptPath: sidecar.transcriptPath
-    });
-  }
-  return roster;
-}
-
-// src/shared/domain.ts
-var DIFF_LINES_CAP = 300;
-var DIFF_LINE_TEXT_CAP = 200;
-var CONSOLE_SENDER = "console";
-var WORKFLOW_BURN_SAMPLES = 60;
-
-// src/shared/mailbox.ts
-var PROTOCOL_TYPES = /* @__PURE__ */ new Set([
-  "task_assignment",
-  "task_completed",
-  "idle_notification",
-  "plan_approval_request",
-  "plan_approval_response",
-  "permission_request",
-  "permission_response",
-  "shutdown_request",
-  "shutdown_approved",
-  "shutdown_rejected",
-  "mode_set_request",
-  "teammate_terminated"
-]);
-var FRAME_RE = /<teammate-message\s+([^>]*?)>\r?\n?([\s\S]*?)\r?\n?<\/teammate-message>/g;
-var ATTR_RE = /(\w+)="([^"]*)"/g;
-function fnv1a32(seed) {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function synthMsgId(from, text, ts) {
-  return `bk-${fnv1a32(`${from}\0${text}\0${ts}`)}`;
-}
-function detectProtocol(text) {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{")) return void 0;
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return void 0;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
-  const data = parsed;
-  const type = data.type;
-  if (typeof type !== "string" || !PROTOCOL_TYPES.has(type)) return void 0;
-  return { type, data };
-}
-function parseInboxEntry(e, to) {
-  const parsedTs = Date.parse(e.timestamp);
-  const ts = Number.isNaN(parsedTs) ? 0 : parsedTs;
-  return {
-    msgId: e.msg_id ?? synthMsgId(e.from, e.text, ts),
-    from: e.from,
-    to,
-    text: e.text,
-    summary: e.summary,
-    ts,
-    tsIsDelivery: false,
-    read: e.read === true,
-    color: e.color,
-    protocol: detectProtocol(e.text)
-  };
-}
-function parseTeammateFrames(text, deliveredAt, to) {
-  const out = [];
-  FRAME_RE.lastIndex = 0;
-  let frame2;
-  while ((frame2 = FRAME_RE.exec(text)) !== null) {
-    const attrs = {};
-    ATTR_RE.lastIndex = 0;
-    let attr;
-    while ((attr = ATTR_RE.exec(frame2[1])) !== null) attrs[attr[1]] = attr[2];
-    const from = attrs.teammate_id;
-    if (!from) continue;
-    const body = frame2[2];
-    out.push({
-      msgId: synthMsgId(from, body, deliveredAt),
-      from,
-      to,
-      text: body,
-      summary: attrs.summary,
-      ts: deliveredAt,
-      tsIsDelivery: true,
-      // A frame in the recipient's own transcript is the message inside its
-      // context window: it was drained at that turn boundary by definition.
-      read: true,
-      color: attrs.color,
-      protocol: detectProtocol(body)
-    });
-  }
-  return out;
-}
-function splitTeammateDelivery(text) {
-  const parts = [];
-  FRAME_RE.lastIndex = 0;
-  let at = 0;
-  let frame2;
-  while ((frame2 = FRAME_RE.exec(text)) !== null) {
-    const attrs = {};
-    ATTR_RE.lastIndex = 0;
-    let attr;
-    while ((attr = ATTR_RE.exec(frame2[1])) !== null) attrs[attr[1]] = attr[2];
-    if (frame2.index > at) parts.push({ text: text.slice(at, frame2.index) });
-    parts.push(attrs.teammate_id ? { from: attrs.teammate_id, text: frame2[2] } : { text: frame2[2] });
-    at = frame2.index + frame2[0].length;
-  }
-  if (at < text.length) parts.push({ text: text.slice(at) });
-  return parts.length > 0 ? parts : [{ text }];
-}
-function contentKey(m) {
-  return `${m.from}\0${m.to}\0${m.text}`;
-}
-function mergeMail(existing, incoming) {
-  const all = [...existing, ...incoming];
-  const ordered = [...all.filter((m) => !m.tsIsDelivery), ...all.filter((m) => m.tsIsDelivery)];
-  const canonicalId = /* @__PURE__ */ new Map();
-  const kept = /* @__PURE__ */ new Map();
-  for (const message of ordered) {
-    const key2 = contentKey(message);
-    const id = canonicalId.get(key2) ?? message.msgId;
-    canonicalId.set(key2, id);
-    const previous = kept.get(id);
-    if (!previous) {
-      kept.set(id, { ...message, msgId: id });
-      continue;
-    }
-    const read = previous.read || message.read;
-    if (previous.tsIsDelivery && !message.tsIsDelivery) kept.set(id, { ...message, msgId: id, read });
-    else if (read !== previous.read) kept.set(id, { ...previous, read });
-  }
-  return [...kept.values()].sort((a, b) => a.ts - b.ts);
-}
-
-// src/shared/transcript.ts
-var TRANSCRIPT_TEXT_CAP = 1e3;
-var TOOL_INPUT_KEYS = [
-  "command",
-  "file_path",
-  "path",
-  "pattern",
-  "query",
-  "url",
-  "prompt",
-  "message",
-  "subject",
-  "description",
-  "taskId"
-];
-var INDENT = /^[^\S\n]*/;
-function tidy(s) {
-  return s.split("\n").map((line) => {
-    const indent = INDENT.exec(line)[0];
-    const body = line.slice(indent.length).replace(/[^\S\n]+/g, " ").trimEnd();
-    return body ? indent + body : "";
-  }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
-var LEADING_CD = /^cd[^\S\n]+("[^"]*"|'[^']*'|\S+)[^\S\n]*(?:&&|;|\n)\s*/;
-function capText(s) {
-  if (s.length <= TRANSCRIPT_TEXT_CAP) return s;
-  return `${s.slice(0, TRANSCRIPT_TEXT_CAP - 1).replace(/[\uD800-\uDBFF]$/, "")}\u2026`;
-}
-function parseLine(raw) {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  return parsed;
-}
-function describeTool(name, input) {
-  if (!input || typeof input !== "object") return name;
-  const fields = input;
-  for (const key2 of TOOL_INPUT_KEYS) {
-    const value = fields[key2];
-    if (typeof value === "string" && value.trim()) {
-      const shown = name === "Bash" ? value.replace(LEADING_CD, "") : value;
-      return capText(`${name}(${tidy(shown)})`);
-    }
-  }
-  return name;
-}
-function lineDiff(oldText, newText) {
-  const oldLines = oldText.split("\n");
-  const newLines = newText.split("\n");
-  const n = oldLines.length;
-  const m = newLines.length;
-  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-  for (let i2 = n - 1; i2 >= 0; i2--) {
-    for (let j2 = m - 1; j2 >= 0; j2--) {
-      dp[i2][j2] = oldLines[i2] === newLines[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
-    }
-  }
-  const ops = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (oldLines[i] === newLines[j]) {
-      ops.push({ sign: " ", text: oldLines[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      ops.push({ sign: "-", text: oldLines[i] });
-      i++;
-    } else {
-      ops.push({ sign: "+", text: newLines[j] });
-      j++;
-    }
-  }
-  while (i < n) ops.push({ sign: "-", text: oldLines[i++] });
-  while (j < m) ops.push({ sign: "+", text: newLines[j++] });
-  return ops;
-}
-var LCS_CELL_BUDGET = 5e5;
-function diffOfToolUse(name, input, agent, ts) {
-  if (!input || typeof input !== "object") return void 0;
-  const fields = input;
-  const filePath = fields.file_path;
-  if (typeof filePath !== "string" || !filePath) return void 0;
-  let ops;
-  if (name === "Edit" && typeof fields.old_string === "string" && typeof fields.new_string === "string") {
-    const oldText = fields.old_string;
-    const newText = fields.new_string;
-    ops = (oldText.split("\n").length + 1) * (newText.split("\n").length + 1) <= LCS_CELL_BUDGET ? lineDiff(oldText, newText) : [
-      ...oldText.split("\n").map((text) => ({ sign: "-", text })),
-      ...newText.split("\n").map((text) => ({ sign: "+", text }))
-    ];
-  } else if (name === "Write" && typeof fields.content === "string") {
-    ops = fields.content.split("\n").map((text) => ({ sign: "+", text }));
-  } else {
-    return void 0;
-  }
-  const added = ops.filter((o) => o.sign === "+").length;
-  const removed = ops.filter((o) => o.sign === "-").length;
-  const lineCapped = ops.length > DIFF_LINES_CAP;
-  const kept = lineCapped ? ops.slice(0, DIFF_LINES_CAP) : ops;
-  let textCapped = false;
-  let oldLine = 1;
-  let newLine = 1;
-  const lines = kept.map(({ sign, text }) => {
-    const oldLineNo = sign === "+" ? null : oldLine;
-    const newLineNo = sign === "-" ? null : newLine;
-    if (sign !== "+") oldLine++;
-    if (sign !== "-") newLine++;
-    let shown = text;
-    if (shown.length > DIFF_LINE_TEXT_CAP) {
-      textCapped = true;
-      shown = `${shown.slice(0, DIFF_LINE_TEXT_CAP - 1)}\u2026`;
-    }
-    return { sign, oldLineNo, newLineNo, text: shown };
-  });
-  const oldCount = lines.filter((l) => l.sign !== "+").length;
-  const newCount = lines.filter((l) => l.sign !== "-").length;
-  const hunk = { header: `@@ -1,${oldCount} +1,${newCount} @@`, lines };
-  const diff = { path: filePath, added, removed, agent, ts, hunks: [hunk] };
-  if (lineCapped || textCapped) diff.truncated = true;
-  return diff;
-}
-function deliveryDrafts(content) {
-  const drafts = [];
-  for (const part of splitTeammateDelivery(content)) {
-    const text = tidy(part.text);
-    if (!text) continue;
-    const marker = markerForUserText(part.text);
-    if (part.from === void 0) {
-      drafts.push({ marker, text });
-      continue;
-    }
-    drafts.push({ marker: marker === "\u276F" ? "\u2709" : marker, text, sender: part.from });
-  }
-  return drafts;
-}
-function isPromptTurn(rec) {
-  if (rec.type !== "user") return false;
-  const content = rec.message?.content;
-  if (typeof content === "string") {
-    return splitTeammateDelivery(content).some(
-      (part) => part.from === void 0 && tidy(part.text) !== "" && markerForUserText(part.text) === "\u276F"
-    );
-  }
-  if (!Array.isArray(content)) return false;
-  return content.some((block) => {
-    if (!block || typeof block !== "object") return false;
-    const b = block;
-    return b.type === "text" && typeof b.text === "string" && tidy(b.text) !== "";
-  });
-}
-function markerForUserText(body) {
-  const trimmed = body.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const frame2 = JSON.parse(trimmed);
-      if (frame2.type === "idle_notification") return "\u25CB";
-      if (typeof frame2.type === "string" && frame2.type.endsWith("_request")) return "\u25B2";
-    } catch {
-    }
-  }
-  return "\u276F";
-}
-function markerForResult(text, isError) {
-  if (isError) return "\u2717";
-  if (/\b\d+ insertions?\(\+\)|\b\d+ deletions?\(-\)/.test(text)) return "+";
-  if (/^(error|warning|failed|found \d+)/i.test(text)) return "!";
-  if (/^(updated|created|wrote|applied|added|completed|done|success)/i.test(text)) return "\u2713";
-  return "\u23BF";
-}
-var DECLINE_MESSAGE = "User declined to answer";
-function answeredQuestions(result) {
-  if (!result || typeof result !== "object") return void 0;
-  const { questions, answers } = result;
-  if (!Array.isArray(questions) || !answers || typeof answers !== "object") return void 0;
-  return questions.map((q) => {
-    const { question, header } = q ?? {};
-    const answer = typeof question === "string" ? answers[question] : void 0;
-    return { header: typeof header === "string" ? header : "", answer: typeof answer === "string" ? answer : "" };
-  });
-}
-function resultText(content) {
-  if (typeof content === "string") return tidy(content);
-  if (Array.isArray(content)) {
-    return tidy(
-      content.map((block) => {
-        if (block && typeof block === "object") {
-          const text = block.text;
-          if (typeof text === "string") return text;
-        }
-        return JSON.stringify(block);
-      }).join(" ")
-    );
-  }
-  return tidy(JSON.stringify(content ?? ""));
-}
-function draftsOf(rec, agent = "") {
-  if (!rec.uuid || !rec.timestamp) return null;
-  const ts = Date.parse(rec.timestamp);
-  if (Number.isNaN(ts)) return null;
-  const drafts = [];
-  const content = rec.message?.content;
-  if (rec.type === "user") {
-    if (typeof content === "string") {
-      for (const draft of deliveryDrafts(content)) drafts.push(draft);
-    } else if (Array.isArray(content)) {
-      for (const block of content) {
-        if (!block || typeof block !== "object") continue;
-        const b = block;
-        if (b.type === "tool_result") {
-          const answers = answeredQuestions(rec.toolUseResult);
-          const text = resultText(b.content);
-          if (answers) drafts.push({ marker: "\u23BF", text: "User answered Claude's questions:", answers });
-          else if (text === DECLINE_MESSAGE) drafts.push({ marker: "\u23BF", text: "User declined to answer \xB7 wants to chat" });
-          else if (text) drafts.push({ marker: markerForResult(text, b.is_error === true), text });
-        } else if (b.type === "text" && typeof b.text === "string") {
-          const text = tidy(b.text);
-          if (text) drafts.push({ marker: "\u276F", text });
-        }
-      }
-    }
-  } else if (rec.type === "assistant" && Array.isArray(content)) {
-    for (const block of content) {
-      if (!block || typeof block !== "object") continue;
-      const b = block;
-      if (b.type === "text" && typeof b.text === "string") {
-        const text = tidy(b.text);
-        if (text) drafts.push({ marker: "\u23FA", text });
-      } else if (b.type === "tool_use" && typeof b.name === "string") {
-        const diff = diffOfToolUse(b.name, b.input, agent, ts);
-        const draft = { marker: "\u23FA", text: describeTool(b.name, b.input) };
-        if (diff) draft.diff = diff;
-        drafts.push(draft);
-      }
-    }
-  }
-  return { ts, drafts };
-}
-function toTranscriptLines(rec, agent = "") {
-  const built = draftsOf(rec, agent);
-  if (!built) return [];
-  return built.drafts.map((draft, i) => ({
-    id: `${rec.uuid}#${i}`,
-    marker: draft.marker,
-    text: capText(draft.text),
-    ts: built.ts,
-    ...draft.diff ? { diff: draft.diff } : {},
-    ...draft.sender ? { sender: draft.sender } : {},
-    ...draft.answers ? { answers: draft.answers } : {}
-  }));
-}
-function toolErrorsOf(rec) {
-  const content = rec.message?.content;
-  if (rec.type !== "user" || !Array.isArray(content)) return [];
-  const out = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const b = block;
-    if (b.type !== "tool_result" || b.is_error !== true) continue;
-    const text = resultText(b.content);
-    if (text && text !== DECLINE_MESSAGE) out.push(capText(text.replace(/\s+/g, " ").trim()));
-  }
-  return out;
-}
-function fullLineText(rec, index) {
-  return draftsOf(rec)?.drafts[index]?.text;
-}
-function currentToolOf(rec) {
-  const content = rec.message?.content;
-  if (rec.type !== "assistant" || !Array.isArray(content)) return void 0;
-  let found;
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const b = block;
-    if (b.type === "tool_use" && typeof b.name === "string") found = describeTool(b.name, b.input);
-  }
-  return found;
-}
-
-// src/shared/status.ts
-var AGENT_STALE_MS = 30 * 60 * 1e3;
-var LOG_CLOCK_SKEW_MS = 5 * 60 * 1e3;
-function isWallClockLog(mtimeMs, lastRecordTs) {
-  if (mtimeMs === void 0 || lastRecordTs <= 0) return false;
-  return Math.abs(mtimeMs - lastRecordTs) <= LOG_CLOCK_SKEW_MS;
-}
-function deriveTaskState(raw, task, agents) {
-  if (raw === "completed") return "completed";
-  const owner = task.owner ? agents.find((a) => a.name === task.owner) : void 0;
-  if (owner?.status === "plan_pending") return "plan_pending";
-  if (owner?.status === "failed") return "failed";
-  if (owner?.status === "blocked") return "blocked";
-  if (raw === "pending" && task.blockedBy.length > 0) return "blocked";
-  return raw;
-}
-
-// src/server/project.ts
-var PROJECTED_TRANSCRIPT_LINES = 60;
-var MARK_TEXT_CAP = 120;
-function lastAssistantModel(records) {
-  for (let i = records.length - 1; i >= 0; i--) {
-    const m = records[i].message?.model;
-    if (records[i].type === "assistant" && m) return m;
-  }
-  return void 0;
-}
-function memoisable(rec) {
-  return rec !== null && typeof rec === "object";
-}
-var lineMemo = /* @__PURE__ */ new WeakMap();
-function timelineOf(changes) {
-  changes.sort((a, b) => a.ts - b.ts);
-  const out = [];
-  for (const c of changes) if (c.phase !== out[out.length - 1]?.phase) out.push(c);
-  return out;
-}
-function waitingLine(card, ts) {
-  const n = card.questions?.length ?? 0;
-  return { id: `${card.id}#waiting`, marker: "\u23BF", text: `waiting on you \xB7 ${n} question${n === 1 ? "" : "s"}`, ts };
-}
-function linesOf(rec, agent) {
-  if (!memoisable(rec)) return toTranscriptLines(rec, agent);
-  const byAgent = lineMemo.get(rec) ?? /* @__PURE__ */ new Map();
-  let lines = byAgent.get(agent);
-  if (!lines) {
-    lines = toTranscriptLines(rec, agent);
-    byAgent.set(agent, lines);
-    lineMemo.set(rec, byAgent);
-  }
-  return lines;
-}
-var NO_TOOL = /* @__PURE__ */ Symbol("no tool");
-var toolMemo = /* @__PURE__ */ new WeakMap();
-function toolOf(rec) {
-  if (!memoisable(rec)) return currentToolOf(rec);
-  const hit = toolMemo.get(rec);
-  if (hit !== void 0) return hit === NO_TOOL ? void 0 : hit;
-  const tool = currentToolOf(rec);
-  toolMemo.set(rec, tool ?? NO_TOOL);
-  return tool;
-}
-var spawnMemo = /* @__PURE__ */ new WeakMap();
-function spawnEventsFor(rec) {
-  if (!memoisable(rec)) return spawnEventsOf(rec);
-  let events = spawnMemo.get(rec);
-  if (events === void 0) {
-    events = spawnEventsOf(rec);
-    spawnMemo.set(rec, events);
-  }
-  return events;
-}
-var AFTER_STOP = /* @__PURE__ */ new Set(["stop_hook_summary", "turn_duration", "away_summary"]);
-var isAfterStop = (rec) => rec.type === "system" && AFTER_STOP.has(rec.subtype ?? "") || rec.attachment?.type === "hook_success";
-function transcriptHistory(events, agent) {
-  const records = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const ev of events) {
-    if (ev.kind !== "transcript") continue;
-    const p = ev.payload;
-    if (p.agent !== agent) continue;
-    if (p.fromStart) {
-      records.length = 0;
-      seen.clear();
-    }
-    for (const rec of p.records) {
-      const key2 = rec.uuid ?? "";
-      if (key2 && seen.has(key2)) continue;
-      if (key2) seen.add(key2);
-      records.push(rec);
-    }
-  }
-  const lines = [];
-  for (const rec of records) lines.push(...linesOf(rec, agent));
-  return lines;
-}
-function transcriptLineText(events, agent, id) {
-  const hash = id.lastIndexOf("#");
-  if (hash <= 0) return void 0;
-  const uuid = id.slice(0, hash);
-  const suffix = id.slice(hash + 1);
-  if (!/^\d+$/.test(suffix)) return void 0;
-  const index = Number(suffix);
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev = events[i];
-    if (ev.kind !== "transcript") continue;
-    const p = ev.payload;
-    if (p.agent !== agent) continue;
-    for (const rec of p.records) {
-      if (rec.uuid !== uuid) continue;
-      return fullLineText(rec, index);
-    }
-  }
-  return void 0;
-}
-function project(events, readOnly, now = Date.now()) {
-  let config = null;
-  let sidecars = [];
-  let branch;
-  let sessionName;
-  let rateLimits;
-  const records = /* @__PURE__ */ new Map();
-  const seenRecords = /* @__PURE__ */ new Map();
-  const tasksRaw = /* @__PURE__ */ new Map();
-  const unread = /* @__PURE__ */ new Map();
-  const substatus = /* @__PURE__ */ new Map();
-  const currentTool = /* @__PURE__ */ new Map();
-  const errors = /* @__PURE__ */ new Map();
-  const lastActivity = /* @__PURE__ */ new Map();
-  const logClock = /* @__PURE__ */ new Map();
-  const needsYou = /* @__PURE__ */ new Map();
-  const cardAt = /* @__PURE__ */ new Map();
-  const usageTotals = /* @__PURE__ */ new Map();
-  const spawnFolds = /* @__PURE__ */ new Map();
-  const subagentFacts = /* @__PURE__ */ new Map();
-  let mail = [];
-  const phases = /* @__PURE__ */ new Map();
-  const phase = (agent, ts, p) => {
-    const list = phases.get(agent) ?? [];
-    list.push({ ts, phase: p });
-    phases.set(agent, list);
-  };
-  const bump = (agent, ts) => {
-    if (ts > (lastActivity.get(agent) ?? -1)) lastActivity.set(agent, ts);
-    phase(agent, ts, "working");
-  };
-  const marks = /* @__PURE__ */ new Map();
-  const mark = (agent, ts, kind, text) => {
-    const list = marks.get(agent) ?? [];
-    list.push({ ts, kind, text: text.slice(0, MARK_TEXT_CAP) });
-    marks.set(agent, list);
-  };
-  const lastIdle = /* @__PURE__ */ new Map();
-  const idleAt = (agent, ts) => {
-    if (ts > (lastIdle.get(agent) ?? -1)) lastIdle.set(agent, ts);
-    phase(agent, ts, "idle");
-  };
-  for (const ev of events) {
-    switch (ev.kind) {
-      case "roster": {
-        const p = ev.payload;
-        if (p.config) config = p.config;
-        if (p.sidecars && p.sidecars.length > 0) sidecars = p.sidecars;
-        break;
-      }
-      case "transcript": {
-        const p = ev.payload;
-        if (p.totals) usageTotals.set(p.agent, p.totals);
-        if (p.mtimeMs !== void 0) logClock.set(p.agent, p.mtimeMs);
-        if (p.fromStart) {
-          records.set(p.agent, []);
-          seenRecords.set(p.agent, /* @__PURE__ */ new Set());
-          spawnFolds.set(p.agent, emptySubagentFold());
-        }
-        const list = records.get(p.agent) ?? [];
-        const seen = seenRecords.get(p.agent) ?? /* @__PURE__ */ new Set();
-        const spawns = spawnFolds.get(p.agent) ?? emptySubagentFold();
-        for (const rec of p.records) {
-          const key2 = rec.uuid ?? "";
-          if (key2 && seen.has(key2)) continue;
-          if (key2) seen.add(key2);
-          list.push(rec);
-          const tool = toolOf(rec);
-          if (tool) currentTool.set(p.agent, tool);
-          else if (rec.type === "user" && rec.toolUseResult !== void 0) {
-            currentTool.set(p.agent, void 0);
-          }
-          if (rec.type === "assistant") {
-            if (rec.isApiErrorMessage) {
-              errors.set(p.agent, linesOf(rec, p.agent)[0]?.text ?? "api error");
-            } else {
-              errors.delete(p.agent);
-            }
-          }
-          applySpawnEvents(spawns, spawnEventsFor(rec));
-          const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-          if (!Number.isNaN(ts) && !isAfterStop(rec)) bump(p.agent, ts);
-          if (!Number.isNaN(ts)) for (const text of toolErrorsOf(rec)) mark(p.agent, ts, "tool_error", text);
-        }
-        records.set(p.agent, list);
-        seenRecords.set(p.agent, seen);
-        spawnFolds.set(p.agent, spawns);
-        break;
-      }
-      case "subagent": {
-        const p = ev.payload;
-        const held = subagentFacts.get(p.toolUseId)?.digest;
-        if (p.digest.records === 0 && held && held.records > 0) break;
-        subagentFacts.set(p.toolUseId, {
-          agentId: p.agentId,
-          meta: p.meta,
-          digest: p.digest
-        });
-        break;
-      }
-      case "task": {
-        const p = ev.payload;
-        const prev = tasksRaw.get(p.id);
-        if (prev) {
-          const label = `${p.id} \xB7 ${p.subject}`;
-          if (p.status === "in_progress" && prev.status !== "in_progress" && p.owner) mark(p.owner, ev.ts, "claimed", label);
-          const closer = p.owner ?? prev.owner;
-          if (p.status === "completed" && prev.status !== "completed" && closer) mark(closer, ev.ts, "closed", label);
-        }
-        tasksRaw.set(p.id, p);
-        break;
-      }
-      case "task-removed": {
-        tasksRaw.delete(ev.payload.id);
-        break;
-      }
-      case "mail": {
-        const p = ev.payload;
-        if (p.source === "inbox") {
-          mail = mergeMail(mail, p.entries.map((e) => parseInboxEntry(e, p.to)));
-          unread.set(p.to, p.entries.filter((e) => e.read === false).length);
-        } else {
-          mail = mergeMail(mail, parseTeammateFrames(p.text, p.deliveredAt, p.to));
-        }
-        break;
-      }
-      case "hook": {
-        const p = ev.payload;
-        if (p.event === "PreToolUse" && p.toolName) currentTool.set(p.agent, p.toolName);
-        if (p.event === "PostToolUse") currentTool.set(p.agent, void 0);
-        if (p.error) errors.set(p.agent, p.error);
-        if (p.event === "Stop") idleAt(p.agent, ev.ts);
-        else if (p.event !== "Notification" && p.event !== "SessionEnd") bump(p.agent, ev.ts);
-        break;
-      }
-      case "statusline": {
-        const p = ev.payload;
-        if (p.branch) branch = p.branch;
-        if (p.sessionName) sessionName = p.sessionName;
-        if (p.fiveHourPct !== void 0 || p.sevenDayPct !== void 0) {
-          rateLimits = {
-            fiveHourPct: p.fiveHourPct ?? 0,
-            sevenDayPct: p.sevenDayPct ?? 0,
-            resetsAt: p.resetsAt
-          };
-        }
-        break;
-      }
-      case "substatus": {
-        const p = ev.payload;
-        substatus.set(p.agent, { ...substatus.get(p.agent), ...p });
-        break;
-      }
-      case "needsyou": {
-        const item = ev.payload;
-        needsYou.set(item.id, item);
-        cardAt.set(item.id, ev.ts);
-        phase(item.agent, ev.ts, "waiting");
-        break;
-      }
-      case "needsyou-resolved": {
-        needsYou.delete(ev.payload.id);
-        break;
-      }
-    }
-  }
-  for (const m of mail) if (m.protocol?.type === "idle_notification") idleAt(m.from, m.ts);
-  let latestActivity = -1;
-  for (const ts of lastActivity.values()) if (ts > latestActivity) latestActivity = ts;
-  const cards = [...needsYou.values()].filter(
-    (c) => c.expiresAt === void 0 || c.expiresAt > Date.now()
-  );
-  let totalTokens = 0;
-  const liveMembers = config ? new Set(config.members.map((m) => m.name)) : null;
-  const firstRecordAt = (recs) => {
-    for (const rec of recs ?? []) {
-      const at = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-      if (Number.isFinite(at)) return at;
-    }
-    return void 0;
-  };
-  const roster = buildRoster(config, sidecars);
-  const soloLead = roster.length === 0 ? [...records.keys()][0] : void 0;
-  if (soloLead !== void 0) {
-    roster.push({
-      name: soloLead,
-      agentId: soloLead,
-      isLead: true,
-      agentType: "",
-      role: "",
-      // Its own first record, not 0: there is no config.json to carry a
-      // createdAt here, and an epoch joinedAt rendered as `496798h 13m` in
-      // both the column header and the bar.
-      joinedAt: firstRecordAt(records.get(soloLead)) ?? 0
-    });
-  }
-  const agents = roster.map((id) => {
-    const recs = records.get(id.name) ?? [];
-    const sub = substatus.get(id.name);
-    const resolved = resolveModel(lastAssistantModel(recs) ?? sub?.model ?? id.rawModel);
-    const carried = usageTotals.get(id.name);
-    const usage = carried ? [] : dedupeUsage(usageRecordsOf(recs));
-    totalTokens += carried ? carried.tokens : tokensOf(usage);
-    const tail = [];
-    let have = 0;
-    for (let i = recs.length - 1; i >= 0 && have < PROJECTED_TRANSCRIPT_LINES; i--) {
-      const some = linesOf(recs[i], id.name);
-      if (some.length === 0) continue;
-      tail.push(some);
-      have += some.length;
-    }
-    const lines = [];
-    for (let i = tail.length - 1; i >= 0; i--) for (const line of tail[i]) lines.push(line);
-    const asking = cards.find((c) => c.agent === id.name && (c.questions?.length ?? 0) > 0);
-    let status = "working";
-    if (id.name !== soloLead && (!liveMembers || !liveMembers.has(id.name))) status = "departed";
-    else if (errors.has(id.name)) status = "failed";
-    else if (cards.some((c) => c.agent === id.name && c.kind === "plan")) status = "plan_pending";
-    else if (asking) status = "asking";
-    else {
-      const act = lastActivity.get(id.name) ?? -1;
-      const idle = lastIdle.get(id.name) ?? -1;
-      if (act < 0 || idle >= act) status = "idle";
-      else if (latestActivity - act > AGENT_STALE_MS) status = "departed";
-      else if (isWallClockLog(logClock.get(id.name), act) && now - act > AGENT_STALE_MS) {
-        status = "idle";
-      }
-    }
-    return {
-      name: id.name,
-      agentId: id.agentId,
-      isLead: id.isLead,
-      agentType: id.agentType,
-      model: resolved.canonical,
-      role: id.role,
-      color: id.color,
-      status,
-      currentTool: currentTool.get(id.name),
-      turns: recs.reduce((n, rec) => n + (isPromptTurn(rec) ? 1 : 0), 0),
-      turnStartedAt: recs.reduce((at, rec) => {
-        if (!isPromptTurn(rec)) return at;
-        const t = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-        return Number.isFinite(t) ? t : at;
-      }, void 0),
-      contextTokens: sub?.tokenCount ?? contextOccupancy(recs),
-      contextLimit: resolved.window,
-      compactAt: resolved.compactAt,
-      costUsd: carried ? carried.costUsd : totalCost(usage),
-      tokenSplit: carried ? carried.split : splitTok(usage),
-      startedAt: id.joinedAt,
-      timeline: timelineOf(phases.get(id.name) ?? []),
-      marks: (marks.get(id.name) ?? []).sort((a, b) => a.ts - b.ts),
-      transcript: asking ? [...lines.slice(-PROJECTED_TRANSCRIPT_LINES), waitingLine(asking, cardAt.get(asking.id) ?? 0)] : lines.slice(-PROJECTED_TRANSCRIPT_LINES),
-      unread: unread.get(id.name) ?? 0,
-      error: errors.get(id.name)
-    };
-  });
-  const tasks = [...tasksRaw.values()].map((t) => {
-    const blockedBy = t.blockedBy ?? [];
-    const openBlockedBy = blockedBy.filter((id) => tasksRaw.get(id)?.status !== "completed");
-    return {
-      id: t.id,
-      subject: t.subject,
-      description: t.description,
-      activeForm: t.activeForm,
-      owner: t.owner,
-      state: deriveTaskState(t.status, { owner: t.owner, blockedBy: openBlockedBy }, agents),
-      blocks: t.blocks ?? [],
-      blockedBy,
-      openBlockedBy,
-      metadata: t.metadata
-    };
-  });
-  for (const agent of agents) {
-    if (agent.status !== "working") continue;
-    const owned = tasks.filter((t) => t.owner === agent.name);
-    if (owned.some((t) => t.state === "in_progress")) continue;
-    if (owned.some((t) => t.state === "blocked")) agent.status = "blocked";
-  }
-  const subagents = buildSubagentTree(
-    agents.map((a) => ({ agent: a.name, spawns: spawnFolds.get(a.name)?.spawns ?? [] })),
-    subagentFacts
-  );
-  let taskCallTokens = 0;
-  let taskCallCostUsd = 0;
-  for (const { digest } of subagentFacts.values()) {
-    if (!digest || digest.costUsd === void 0) continue;
-    taskCallTokens += digest.tokens;
-    taskCallCostUsd += digest.costUsd;
-  }
-  const leadMember = config?.members.find((m) => m.agentId === config.leadAgentId) ?? config?.members[0];
-  return {
-    teamName: config?.name ?? "",
-    sessionName,
-    leadSessionId: config?.leadSessionId ?? "",
-    branch,
-    folder: leadMember?.cwd,
-    // A config-less session has no createdAt, so the lead's own start stands in
-    // — the alternative is an elapsed measured from the epoch.
-    startedAt: config?.createdAt ?? agents.find((a) => a.isLead)?.startedAt ?? 0,
-    totalTokens: totalTokens + taskCallTokens,
-    totalCostUsd: agents.reduce((sum, a) => sum + a.costUsd, 0) + taskCallCostUsd,
-    rateLimits,
-    agents,
-    tasks,
-    mail,
-    needsYou: cards,
-    readOnly,
-    ...Object.keys(subagents).length > 0 ? { subagents } : {}
-  };
-}
-
 // src/server/ingest/files.ts
 import { promises as fs3 } from "node:fs";
 import path6 from "node:path";
@@ -3816,6 +3650,229 @@ function watchJsonTree(root, onChange) {
 // src/server/ingest/workflow-agents.ts
 import path5 from "node:path";
 
+// src/shared/providers/claude.ts
+function parseLine(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed;
+}
+function tokensOfUsage(usage) {
+  const cacheWrite = usage.cache_creation_input_tokens ?? 0;
+  const tokens = {
+    input: usage.input_tokens ?? 0,
+    output: usage.output_tokens ?? 0,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheWrite
+  };
+  const long = Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, cacheWrite);
+  if (long > 0) tokens.cacheWriteLong = long;
+  const searches = usage.server_tool_use?.web_search_requests ?? 0;
+  if (searches > 0) tokens.webSearches = searches;
+  return tokens;
+}
+var TOOL_INPUT_KEYS = [
+  "command",
+  "file_path",
+  "path",
+  "pattern",
+  "query",
+  "url",
+  "prompt",
+  "message",
+  "subject",
+  "description",
+  "taskId"
+];
+var LEADING_CD = /^cd[^\S\n]+("[^"]*"|'[^']*'|\S+)[^\S\n]*(?:&&|;|\n)\s*/;
+function describeTool(name, input) {
+  if (!input || typeof input !== "object") return name;
+  const fields = input;
+  for (const key2 of TOOL_INPUT_KEYS) {
+    const value = fields[key2];
+    if (typeof value === "string" && value.trim()) {
+      const shown = name === "Bash" ? value.replace(LEADING_CD, "") : value;
+      return capText(`${name}(${tidy(shown)})`);
+    }
+  }
+  return name;
+}
+function editsOf(name, input) {
+  if (!input || typeof input !== "object") return void 0;
+  const fields = input;
+  const path14 = fields.file_path;
+  if (typeof path14 !== "string" || !path14) return void 0;
+  if (name === "Edit" && typeof fields.old_string === "string" && typeof fields.new_string === "string") {
+    return [{ path: path14, before: fields.old_string, after: fields.new_string }];
+  }
+  if (name === "Write" && typeof fields.content === "string") return [{ path: path14, content: fields.content }];
+  return void 0;
+}
+function str(value) {
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
+var SUBAGENT_TOOLS = /* @__PURE__ */ new Set(["Task", "Agent"]);
+function dispatchOf(name, input) {
+  if (!SUBAGENT_TOOLS.has(name)) return void 0;
+  const fields = input && typeof input === "object" ? input : {};
+  const dispatch = {};
+  const dispatchName = str(fields.name);
+  const description = str(fields.description);
+  const agentType = str(fields.subagent_type);
+  const model = str(fields.model);
+  if (dispatchName) dispatch.name = dispatchName;
+  if (description) dispatch.description = description;
+  if (agentType) dispatch.agentType = agentType;
+  if (model) dispatch.model = model;
+  return dispatch;
+}
+function spawnOutcomeOf(result) {
+  if (!result || typeof result !== "object") return void 0;
+  const r = result;
+  const outcome = {};
+  const agentId = str(r.agentId);
+  if (agentId) outcome.agentId = agentId;
+  if (r.status === "async_launched" || r.isAsync === true) outcome.launched = true;
+  if (r.status === "teammate_spawned" || typeof r.teammate_id === "string" || typeof r.runId === "string") {
+    outcome.notSubagent = true;
+  }
+  return Object.keys(outcome).length > 0 ? outcome : void 0;
+}
+function answeredQuestions(result) {
+  if (!result || typeof result !== "object") return void 0;
+  const { questions, answers } = result;
+  if (!Array.isArray(questions) || !answers || typeof answers !== "object") return void 0;
+  return questions.map((q) => {
+    const { question, header } = q ?? {};
+    const answer = typeof question === "string" ? answers[question] : void 0;
+    return { header: typeof header === "string" ? header : "", answer: typeof answer === "string" ? answer : "" };
+  });
+}
+function resultTextOf(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((block) => {
+      if (block && typeof block === "object") {
+        const text = block.text;
+        if (typeof text === "string") return text;
+      }
+      return JSON.stringify(block);
+    }).join(" ");
+  }
+  return JSON.stringify(content ?? "");
+}
+var NOTIFICATION = /<task-notification>([\s\S]*?)<\/task-notification>/;
+var NOTIFIED_TOOL_USE = /<tool-use-id>([\s\S]*?)<\/tool-use-id>/g;
+var NOTIFIED_TASK_ID = /<task-id>([\s\S]*?)<\/task-id>/g;
+var NOTIFIED_STATUS = /<status>([\s\S]*?)<\/status>/;
+var NOTIFIED_SUMMARY = /<summary>([\s\S]*?)<\/summary>/;
+function noticesOf(line) {
+  const content = line.message?.content;
+  const text = typeof content === "string" ? content : line.attachment?.prompt;
+  if (typeof text !== "string" || !text.includes("<task-notification>")) return [];
+  const body = NOTIFICATION.exec(text)?.[1];
+  if (!body) return [];
+  const status = NOTIFIED_STATUS.exec(body)?.[1]?.trim();
+  const summary = str(NOTIFIED_SUMMARY.exec(body)?.[1]?.trim());
+  const failed = status !== void 0 && status !== "completed";
+  const callIds = [...body.matchAll(NOTIFIED_TOOL_USE)].map((m) => str(m[1]?.trim())).filter(Boolean);
+  const agentIds = [...body.matchAll(NOTIFIED_TASK_ID)].map((m) => str(m[1]?.trim())).filter(Boolean);
+  const named = callIds.length ? callIds.map((callId) => ({ callId })) : agentIds.map((agentId) => ({ agentId }));
+  return named.map((n) => ({ ...n, ...summary ? { summary } : {}, ...failed ? { failed: true } : {} }));
+}
+function partsOf(line) {
+  const content = line.message?.content;
+  if (line.type === "user" && typeof content === "string") return [{ kind: "text", text: content, delivered: true }];
+  if (line.type !== "user" && line.type !== "assistant" || !Array.isArray(content)) return [];
+  const parts = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push({ kind: "text", text: block.text });
+    } else if (line.type === "assistant" && block.type === "tool_use" && typeof block.name === "string") {
+      const edits = editsOf(block.name, block.input);
+      const dispatch = dispatchOf(block.name, block.input);
+      parts.push({
+        kind: "toolCall",
+        callId: typeof block.id === "string" ? block.id : "",
+        tool: block.name,
+        label: describeTool(block.name, block.input),
+        ...edits ? { edits } : {},
+        ...dispatch ? { dispatch } : {}
+      });
+    } else if (line.type === "user" && block.type === "tool_result") {
+      const answers = answeredQuestions(line.toolUseResult);
+      const spawn = spawnOutcomeOf(line.toolUseResult);
+      parts.push({
+        kind: "toolResult",
+        callId: typeof block.tool_use_id === "string" ? block.tool_use_id : "",
+        text: resultTextOf(block.content),
+        ...block.is_error === true ? { error: true } : {},
+        ...answers ? { answers } : {},
+        ...spawn ? { spawn } : {}
+      });
+    }
+  }
+  return parts;
+}
+var AFTER_STOP = /* @__PURE__ */ new Set(["stop_hook_summary", "turn_duration", "away_summary"]);
+function convert(line) {
+  const ts = line.timestamp ? Date.parse(line.timestamp) : NaN;
+  const role = line.type === "user" || line.type === "assistant" || line.type === "system" ? line.type : "other";
+  const rec = { id: typeof line.uuid === "string" ? line.uuid : "", role, parts: partsOf(line) };
+  if (!Number.isNaN(ts)) rec.ts = ts;
+  if (line.type === "assistant") {
+    if (line.message?.model) rec.model = line.message.model;
+    const usage = line.message?.usage;
+    if (usage) rec.call = { id: line.message?.id ?? line.uuid ?? "", tokens: tokensOfUsage(usage) };
+  }
+  const flags = {};
+  if (line.isApiErrorMessage) flags.apiError = true;
+  if (line.isSidechain === true) flags.sidechain = true;
+  if (line.type === "system" && AFTER_STOP.has(line.subtype ?? "") || line.attachment?.type === "hook_success") {
+    flags.afterStop = true;
+  }
+  if (line.type === "user" && line.toolUseResult !== void 0) flags.toolDone = true;
+  if (Object.keys(flags).length > 0) rec.flags = flags;
+  if (line.type === "system" && line.subtype === "compact_boundary") {
+    const postTokens = line.compactMetadata?.postTokens;
+    rec.compaction = postTokens === void 0 ? {} : { postTokens };
+  }
+  if (rec.ts !== void 0) {
+    const notices = noticesOf(line);
+    if (notices.length > 0) rec.notices = notices;
+  }
+  return rec;
+}
+var converted = /* @__PURE__ */ new WeakMap();
+function recordOf(line) {
+  if (line === null || typeof line !== "object") return { id: "", role: "other", parts: [] };
+  let rec = converted.get(line);
+  if (!rec) {
+    rec = convert(line);
+    converted.set(line, rec);
+  }
+  return rec;
+}
+function createReader() {
+  return {
+    read(lines) {
+      const records = [];
+      for (const raw of lines) {
+        const line = parseLine(raw);
+        if (line) records.push(recordOf(line));
+      }
+      return records;
+    }
+  };
+}
+
 // src/shared/workflow-usage.ts
 function emptyWorkflowUsageFold() {
   return { agents: /* @__PURE__ */ new Map() };
@@ -3831,19 +3888,17 @@ function foldWorkflowAgentRecords(fold, agentId, records) {
     fold.agents.set(agentId, turns);
   }
   for (const rec of records) {
-    if (rec.type !== "assistant" || rec.isApiErrorMessage === true) continue;
-    const usage = rec.message?.usage;
-    if (!usage) continue;
-    const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-    if (Number.isNaN(ts)) continue;
-    const messageId = rec.message?.id ?? rec.uuid ?? "";
+    if (rec.role !== "assistant" || rec.flags?.apiError || !rec.call) continue;
+    if (rec.ts === void 0) continue;
+    const messageId = rec.call.id;
     if (!messageId) continue;
+    const tokens = rec.call.tokens;
     const best = turns.get(messageId);
-    if (best && best.usage.output_tokens >= (usage.output_tokens ?? 0)) continue;
-    turns.set(messageId, { ts, model: rec.message?.model ?? "", usage });
+    if (best && best.tokens.output >= tokens.output) continue;
+    turns.set(messageId, { ts: rec.ts, model: rec.model ?? "", tokens });
   }
 }
-var recordsOf2 = (turns) => [...turns].map(([messageId, t]) => ({ messageId, model: t.model, usage: t.usage }));
+var recordsOf2 = (turns) => [...turns].map(([messageId, t]) => ({ messageId, model: t.model, tokens: t.tokens }));
 var TOTAL = (split) => split.in + split.out + split.cacheWrite + split.cacheRead;
 var emptySplit = () => ({
   in: 0,
@@ -3863,7 +3918,7 @@ function burnOf(turns) {
   const perBucket = new Array(buckets).fill(0);
   for (const turn of sorted) {
     const at = Math.min(buckets - 1, Math.floor((turn.ts - startedAt) / stepMs));
-    perBucket[at] += TOTAL(splitTok([{ messageId: "", model: turn.model, usage: turn.usage }]));
+    perBucket[at] += TOTAL(splitTok([{ messageId: "", model: turn.model, tokens: turn.tokens }]));
   }
   const cumulative = [];
   let running = 0;
@@ -3936,6 +3991,7 @@ function workflowAgentClaimOf(file) {
 }
 function createWorkflowUsageIngest(store, inScope) {
   const runs = /* @__PURE__ */ new Map();
+  const readers = /* @__PURE__ */ new Map();
   const publish = (runId) => {
     const held = runs.get(runId);
     if (!held || !inScope(held.sessionId)) return;
@@ -3947,11 +4003,13 @@ function createWorkflowUsageIngest(store, inScope) {
     handle(file, lines, fromStart) {
       const claim = workflowAgentClaimOf(file);
       if (!claim) return false;
-      const records = [];
-      for (const line of lines) {
-        const rec = parseLine(line);
-        if (rec) records.push(rec);
+      if (fromStart) readers.delete(file);
+      let reader = readers.get(file);
+      if (!reader) {
+        reader = createReader();
+        readers.set(file, reader);
       }
+      const records = reader.read(lines);
       if (records.length === 0) return true;
       let held = runs.get(claim.runId);
       if (!held) {
@@ -3974,7 +4032,7 @@ var bagOf = (v) => v !== null && typeof v === "object" ? v : {};
 var str2 = (v) => typeof v === "string" && v ? v : void 0;
 var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
 var arr = (v) => Array.isArray(v) ? v : [];
-function resultText2(v) {
+function resultText(v) {
   if (typeof v === "string") return v;
   if (v === null || v === void 0) return void 0;
   try {
@@ -4054,7 +4112,7 @@ function parseWorkflowJournal(runId, lines) {
     if (!agentId) continue;
     const existing = byId.get(agentId);
     if (rec.type === "result") {
-      byId.set(agentId, { ...existing, agentId, state: "done", ...opt("result", resultText2(rec.result)) });
+      byId.set(agentId, { ...existing, agentId, state: "done", ...opt("result", resultText(rec.result)) });
     } else if (rec.type === "started" && !existing) {
       const title = str2(rec.phase);
       let phase = phases.find((p) => p.title === title);
@@ -4102,7 +4160,7 @@ function parseWorkflowRun(raw) {
     ...opt("totalTokens", num(snapshot.totalTokens)),
     ...opt("totalToolCalls", num(snapshot.totalToolCalls)),
     ...opt("defaultModel", str2(snapshot.defaultModel)),
-    ...opt("result", resultText2(snapshot.result)),
+    ...opt("result", resultText(snapshot.result)),
     ...opt("error", str2(snapshot.error))
   };
 }
@@ -4331,12 +4389,22 @@ function startFileIngest(store, config) {
     }
   };
   const usageLedger = new Map(config.usage ?? []);
+  const readers = /* @__PURE__ */ new Map();
+  const readRecords = (file, lines, fromStart) => {
+    if (fromStart) readers.delete(file);
+    let reader = readers.get(file);
+    if (!reader) {
+      reader = createReader();
+      readers.set(file, reader);
+    }
+    return reader.read(lines);
+  };
   const ledgerFiles = /* @__PURE__ */ new Map();
   const noteUsage = (file, agent, records) => {
     const ledger = usageLedger.get(file) ?? /* @__PURE__ */ new Map();
     for (const u of usageRecordsOf(records)) {
       const best = ledger.get(u.messageId);
-      if (!best || u.usage.output_tokens > best.usage.output_tokens) ledger.set(u.messageId, u);
+      if (!best || u.tokens.output > best.tokens.output) ledger.set(u.messageId, u);
     }
     usageLedger.set(file, ledger);
     const files = ledgerFiles.get(agent) ?? /* @__PURE__ */ new Set();
@@ -4356,7 +4424,7 @@ function startFileIngest(store, config) {
       for (const f of files) {
         for (const [id, u] of usageLedger.get(f) ?? []) {
           const prev = best.get(id);
-          if (!prev || u.usage.output_tokens > prev.usage.output_tokens) best.set(id, u);
+          if (!prev || u.tokens.output > prev.tokens.output) best.set(id, u);
         }
       }
       all = [...best.values()];
@@ -4370,6 +4438,7 @@ function startFileIngest(store, config) {
     disowned.add(transcript);
     dropPending(transcript);
     usageLedger.delete(transcript);
+    readers.delete(transcript);
     for (const files of ledgerFiles.values()) files.delete(transcript);
     for (const files of transcriptPaths.values()) files.delete(transcript);
   };
@@ -4391,12 +4460,10 @@ function startFileIngest(store, config) {
   };
   const appendDrainedMail = (agent, records) => {
     for (const rec of records) {
-      if (rec.type !== "user") continue;
-      const content = rec.message?.content;
-      if (typeof content !== "string" || !content.includes("<teammate-message")) continue;
-      const deliveredAt = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-      if (Number.isNaN(deliveredAt)) continue;
-      store.append("mail", { source: "transcript", to: agent, text: content, deliveredAt }, agent);
+      if (rec.role !== "user" || rec.ts === void 0) continue;
+      const part = rec.parts[0];
+      if (part?.kind !== "text" || !part.delivered || !part.text.includes("<teammate-message")) continue;
+      store.append("mail", { source: "transcript", to: agent, text: part.text, deliveredAt: rec.ts }, agent);
     }
   };
   const appendSubagent = (transcript, records, fromStart = false) => {
@@ -4436,11 +4503,7 @@ function startFileIngest(store, config) {
     void transcripts.pump(transcript);
   };
   const handleSubagentLines = (transcript, lines, fromStart) => {
-    const records = [];
-    for (const l of lines) {
-      const rec = parseLine(l);
-      if (rec) records.push(rec);
-    }
+    const records = readRecords(transcript, lines, fromStart);
     if (records.length === 0) return;
     appendSubagent(transcript, records, fromStart);
   };
@@ -4463,11 +4526,7 @@ function startFileIngest(store, config) {
     const meta = sidecars.get(file);
     const agent = meta?.name ?? claim.agent;
     notePath(agent, file);
-    const records = [];
-    for (const l of lines) {
-      const rec = parseLine(l);
-      if (rec) records.push(rec);
-    }
+    const records = readRecords(file, lines, fromStart);
     if (records.length === 0) return;
     noteUsage(file, agent, records);
     const lead = claim.scoped && claim.agent === leadName;
@@ -4622,6 +4681,15 @@ function startFileIngest(store, config) {
     if (!branch && !(ours && sessionName)) return;
     store.append("statusline", { branch, sessionName: ours ? sessionName : void 0 }, leadName);
   };
+  let lastBilled;
+  const handleStatusLine = async (file) => {
+    if (!chain.has(path6.basename(file, ".json"))) return;
+    const doc = await readJsonSafe(file);
+    const totalCostUsd = doc?.cost?.total_cost_usd;
+    if (typeof totalCostUsd !== "number" || totalCostUsd === lastBilled) return;
+    lastBilled = totalCostUsd;
+    store.append("statusline", { totalCostUsd }, leadName);
+  };
   const handleWorkflowFile = async (file) => {
     if (!chainKnown(chain)) {
       unresolvedWorkflows.add(file);
@@ -4650,6 +4718,7 @@ function startFileIngest(store, config) {
       else await handleProjectsJson(file);
     } else if (root === paths.tasks) await handleTaskJson(file);
     else if (root === paths.sessions) await handleSessionJson(file);
+    else if (root === paths.statusLines) await handleStatusLine(file);
   };
   const transcripts = watchAppendOnly(paths.projects, (file, lines, fromStart, mtimeMs) => {
     if (isWorkflowPath(file)) {
@@ -4746,7 +4815,7 @@ function startFileIngest(store, config) {
   const sweep = async () => {
     const bootSweep = !swept;
     swept = true;
-    for (const root of [paths.teams, paths.projects, paths.tasks, paths.sessions]) {
+    for (const root of [paths.teams, paths.projects, paths.tasks, paths.sessions, paths.statusLines]) {
       const files = await walk(root);
       if (root === paths.projects) await growForkChain(files);
       const drains = [];
@@ -4785,6 +4854,9 @@ function startFileIngest(store, config) {
     }),
     watchJsonTree(paths.sessions, (file) => {
       void settle(file)(handleSessionJson(file));
+    }),
+    watchJsonTree(paths.statusLines, (file) => {
+      void settle(file)(handleStatusLine(file));
     })
   ];
   const interval = config.sweepIntervalMs ?? DEFAULT_SWEEP_MS;
@@ -4885,7 +4957,7 @@ import { promises as fs4 } from "node:fs";
 var TAIL_BYTES = 256 * 1024;
 var ASK_FLUSH_WAIT_MS = 2e3;
 var ASK_FLUSH_POLL_MS = 100;
-var blocksOf2 = (rec) => rec.type === "assistant" && Array.isArray(rec.message?.content) ? rec.message.content : [];
+var blocksOf = (rec) => rec.type === "assistant" && Array.isArray(rec.message?.content) ? rec.message.content : [];
 var parseRecs = (lines) => lines.map(parseLine).filter((r) => r !== null);
 function pendingAsk(recs) {
   const answered = /* @__PURE__ */ new Set();
@@ -4896,7 +4968,7 @@ function pendingAsk(recs) {
     }
   }
   for (let i = recs.length - 1; i >= 0; i--) {
-    const blocks = blocksOf2(recs[i]);
+    const blocks = blocksOf(recs[i]);
     for (let k = blocks.length - 1; k >= 0; k--) {
       if (blocks[k]?.type === "tool_use" && blocks[k].name === "AskUserQuestion" && !answered.has(blocks[k].id)) {
         return { at: i, blockAt: k };
@@ -4909,10 +4981,10 @@ function contextOf(recs) {
   if (recs.length === 0) return void 0;
   const call = pendingAsk(recs);
   const at = call?.at ?? recs.length - 1;
-  const blockAt = call?.blockAt ?? blocksOf2(recs[at]).length;
+  const blockAt = call?.blockAt ?? blocksOf(recs[at]).length;
   for (let i = at; i >= 0; i--) {
     if (recs[i].type === "user") return void 0;
-    const blocks = blocksOf2(recs[i]);
+    const blocks = blocksOf(recs[i]);
     for (let k = (i === at ? blockAt : blocks.length) - 1; k >= 0; k--) {
       const b = blocks[k];
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) return b.text.trim();
@@ -6475,7 +6547,7 @@ function readTrace(name, role, lines) {
     }
   });
   trace.tools = [...tools.values()];
-  trace.costUsd = totalCost(usageRecordsOf(records));
+  trace.costUsd = totalCost(usageRecordsOf(records.map(recordOf)));
   if (!Number.isFinite(trace.firstAt)) trace.firstAt = trace.lastAt = 0;
   return trace;
 }
@@ -7661,7 +7733,8 @@ async function main(argv) {
     projects: projectsRoot,
     teams: teamsRoot2,
     tasks: path13.join(cli.claudeHome, "tasks"),
-    sessions: sessionsRoot
+    sessions: sessionsRoot,
+    statusLines: path13.join(cli.claudeHome, "session-deck", "status")
   };
   const startIngest = (gen, team, lead, carry) => startFileIngest(fencedSink(live, gen, () => generation), {
     paths: ingestPaths,
