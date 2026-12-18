@@ -47,7 +47,7 @@ export function mergeCodexHooks(file: Record<string, unknown>, port: number): Re
 }
 
 export function removeCodexHooks(file: Record<string, unknown>): Record<string, unknown> {
-  return { ...file, hooks: withoutOurs(file) };
+  return file.hooks === undefined ? file : { ...file, hooks: withoutOurs(file) };
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -99,6 +99,10 @@ export async function runCodexSetup(opts: {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       return done(`${opts.hooksPath} could not be read (${errText(err)}), so it was left as it is.`);
     }
+    // A rename over it would replace the link with a plain file.
+    if ((await fs.lstat(opts.hooksPath).catch(() => null))?.isSymbolicLink()) {
+      return done(`${opts.hooksPath} is a symlink to a file that does not exist, so nothing was written.`);
+    }
     raw = null;
   }
   let current: Record<string, unknown> = {};
@@ -117,10 +121,7 @@ export async function runCodexSetup(opts: {
     current = parsed;
   }
 
-  if (opts.uninstall) {
-    const st = await fs.lstat(opts.linkPath).catch(() => null);
-    if (st?.isSymbolicLink()) await fs.rm(opts.linkPath, { force: true });
-  } else {
+  if (!opts.uninstall) {
     // First: hooks naming a link that is not there would fail on every Codex event.
     const failed = await pointLink(opts.linkPath, opts.pluginDir);
     if (failed) return done(`${failed}. Nothing was written.`);
@@ -129,27 +130,37 @@ export async function runCodexSetup(opts: {
   const next = opts.uninstall ? removeCodexHooks(current) : mergeCodexHooks(current, opts.port);
   const unchanged = raw === null ? opts.uninstall === true : JSON.stringify(next) === JSON.stringify(current);
   if (!unchanged) {
-    // Through a symlinked hooks.json to its target, so the link stays a link.
-    const target = raw === null ? opts.hooksPath : await fs.realpath(opts.hooksPath);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    if (!opts.uninstall && raw !== null) {
-      // Once: a second run would save a file that already holds our hooks.
-      await fs.copyFile(target, `${opts.hooksPath}.team8.bak`, fs.constants.COPYFILE_EXCL).catch(() => undefined);
-    }
-    // Codex may be reading it; a rename is the only write that cannot tear it.
-    const tmp = `${target}.${process.pid}.tmp`;
+    const tmpOf = (target: string) => `${target}.${process.pid}.tmp`;
+    let target = opts.hooksPath;
     try {
-      await fs.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
-      await fs.rename(tmp, target);
+      // Through a symlinked hooks.json to its target, so the link stays a link.
+      if (raw !== null) target = await fs.realpath(opts.hooksPath);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      if (!opts.uninstall && raw !== null) {
+        // Once: a second run would save a file that already holds our hooks.
+        await fs.copyFile(target, `${opts.hooksPath}.team8.bak`, fs.constants.COPYFILE_EXCL).catch(() => undefined);
+      }
+      // Codex may be reading it; a rename is the only write that cannot tear it.
+      await fs.writeFile(tmpOf(target), `${JSON.stringify(next, null, 2)}\n`);
+      await fs.rename(tmpOf(target), target);
     } catch (err) {
-      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      await fs.rm(tmpOf(target), { force: true }).catch(() => undefined);
       return done(`${opts.hooksPath} could not be written (${errText(err)}); it is as it was.`);
     }
   }
 
+  if (opts.uninstall) {
+    // Only now: hooks left behind by a failed write must still reach the plugin.
+    const st = await fs.lstat(opts.linkPath).catch(() => null);
+    if (st?.isSymbolicLink()) await fs.rm(opts.linkPath, { force: true });
+    return done('removed.');
+  }
+  const hooks = (current.hooks ?? {}) as Record<string, unknown>;
+  const skipped = Object.keys(codexHookBlock(opts.port).hooks).filter(
+    (event) => hooks[event] !== undefined && !Array.isArray(hooks[event]),
+  );
+  if (skipped.length > 0) lines.push(`not hooked, your file has something else there: ${skipped.join(', ')}`);
   return done(
-    opts.uninstall
-      ? 'removed.'
-      : 'written. Codex runs a new hook only after you trust it: open Codex, type /hooks, and trust the team8 entries.',
+    'written. Codex runs a new hook only after you trust it: open Codex, type /hooks, and trust the team8 entries.',
   );
 }

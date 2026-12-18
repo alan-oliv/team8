@@ -214,4 +214,32 @@ describe('runCodexSetup', () => {
     await runCodexSetup(opts({ uninstall: true }));
     expect((await fs.lstat(linkPath)).isDirectory()).toBe(true);
   });
+  it.each(['{"other":1}', '{}', '  \n'])('uninstall leaves %j, which holds no hooks, byte for byte', async (text) => {
+    await writeHooks(text);
+    await runCodexSetup(opts({ uninstall: true }));
+    expect(await fs.readFile(hooksPath, 'utf8')).toBe(text);
+  });
+  it('uninstall keeps the link when the hooks could not be written, so the hooks still reach the plugin', async () => {
+    await runCodexSetup(opts());
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      expect(await runCodexSetup(opts({ uninstall: true }))).toContain('disk full');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(await fs.readlink(linkPath)).toBe(pluginDir);
+  });
+  it('names the events it could not hook because the file has something else there', async () => {
+    await writeHooks(JSON.stringify({ hooks: { Stop: 'mine' } }));
+    const out = await runCodexSetup(opts());
+    expect(out).toContain('not hooked, your file has something else there: Stop');
+  });
+  it('refuses a hooks.json that is a symlink to nothing, and writes nothing', async () => {
+    await fs.mkdir(path.dirname(hooksPath), { recursive: true });
+    await fs.symlink(path.join(dir, 'gone.json'), hooksPath);
+    const out = await runCodexSetup(opts());
+    expect(out).toContain('symlink');
+    expect((await fs.lstat(hooksPath)).isSymbolicLink()).toBe(true);
+    await expect(fs.stat(path.join(dir, 'gone.json'))).rejects.toThrow();
+  });
 });

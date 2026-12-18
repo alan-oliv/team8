@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,11 +53,16 @@ async function listen(
   return (server.address() as AddressInfo).port;
 }
 
-function run(payload: unknown, port: number, timeout = '5'): Promise<{ code: number; stdout: string; stderr: string }> {
+function run(
+  payload: unknown,
+  port: number,
+  timeout = '5',
+  shell?: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = execFile(
-      SCRIPT,
-      [timeout],
+      shell ?? SCRIPT,
+      shell ? [SCRIPT, timeout] : [timeout],
       // OCTO_NO_SPAWN: what is under test is the post, never a real console start.
       { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, OCTO_PORT: String(port), OCTO_NO_SPAWN: '1' } },
       (err, stdout, stderr) => resolve({ code: (err as { code?: number } | null)?.code ?? 0, stdout, stderr }),
@@ -97,6 +102,13 @@ describe('codex-hook.sh', () => {
   it('prints {} when the console answers with something that is not JSON', async () => {
     const res = await run({ hook_event_name: 'Stop', session_id: 's1' }, await listen('<html>busy</html>'));
     expect(res).toEqual({ code: 0, stdout: '{}\n', stderr: '' });
+  });
+
+  // dash, the /bin/sh of Debian and Ubuntu, fails arithmetic on a word where bash reads 0.
+  it.skipIf(!existsSync('/bin/dash'))('keeps its contract under dash when the timeout it is given is not a number', async () => {
+    const port = await listen('{"ok":1}');
+    const res = await run({ hook_event_name: 'Stop', session_id: 's1' }, port, '5s', '/bin/dash');
+    expect(res).toEqual({ code: 0, stdout: '{"ok":1}\n', stderr: '' });
   });
 
   it('prints {} when the console answers with an error', async () => {

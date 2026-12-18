@@ -22,8 +22,11 @@ payload=$(cat 2>/dev/null) || payload=''
 
 # One deadline for everything below: Codex kills a hook at its timeout and
 # reports it failed. $1 is that timeout, less a second for SessionStart, whose
-# wait and post together would otherwise run right up to it.
+# wait and post together would otherwise run right up to it. It counts whole
+# seconds, so it is good to about a second.
 budget="${1:-5}"
+# Anything but digits would stop dash's arithmetic with an error on stderr.
+case "$budget" in '' | *[!0-9]*) budget=5 ;; esac
 end=$(( $(date +%s) + budget ))
 left() { echo $(( end - $(date +%s) )); }
 
