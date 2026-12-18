@@ -209,8 +209,11 @@ describe("the plugin's own hooks.json", () => {
         ),
       );
     const block = hookBlock(4823);
+    // Plugin only: the settings installer has no shim for this link to point at.
+    const shippedOnly = (entries: HookEntry[]) =>
+      entries.map((e) => ({ ...e, hooks: e.hooks.filter((h) => !h.command.includes('herdr-session.sh')) }));
     for (const event of HOOK_EVENTS) {
-      expect(normalise(shipped.hooks[event])).toBe(
+      expect(normalise(shippedOnly(shipped.hooks[event]))).toBe(
         normalise(block.hooks[event] as unknown as HookEntry[]),
       );
     }
