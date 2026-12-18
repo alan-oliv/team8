@@ -7,6 +7,7 @@ import type { HeldPermit, Permits } from '../control/permits';
 import { agentNameFrom, createHookHandlers, PROGRESS_STALL_MS, stalledTask, type HookHandlers } from './hooks';
 import type { HookPayload, StatuslinePayload, SubstatusPayload, TaskPayload } from '../project';
 import type { NeedsYouItem } from '../../shared/domain';
+import type { CodexHook, CodexSessions } from '../codex-sessions';
 
 // permits.ts (Task 14) declares only the Permits port type; createPermits is
 // added in Task 15. This fake gives the real async hold/resolve semantics the
@@ -823,5 +824,111 @@ describe('progress reminder', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+describe('hooks from a Codex session', () => {
+  const LEAD = '01a27f4e-394b-7e22-9f96-c40f9dc7dbcb';
+  let sessionsRoot: string;
+  let seen: CodexHook[];
+  let cx: HookHandlers;
+  const rollout = () => path.join(sessionsRoot, '2026', '12', '18', `rollout-2026-12-18T10-00-00-${LEAD}.jsonl`);
+  const codexHook = (event: string, extra: Record<string, unknown> = {}) => ({
+    hook_event_name: event,
+    session_id: LEAD,
+    transcript_path: rollout(),
+    cwd: '/work/a',
+    model: 'gpt-6.1-terra',
+    ...extra,
+  });
+  const hookEvents = () => store.replay().filter((e) => e.kind === 'hook').map((e) => e.payload as HookPayload);
+
+  beforeEach(() => {
+    sessionsRoot = path.join(dir, 'codex', 'sessions');
+    seen = [];
+    const sessions: CodexSessions = { seen: (h) => void seen.push(h), live: () => [], get: () => undefined };
+    cx = createHookHandlers({ store, permits, leadSessionId: () => LEAD, codex: { sessions, sessionsRoot } });
+  });
+
+  it('tells the registry before anything else, with what the hook says', async () => {
+    await cx.hook(codexHook('SessionStart'));
+    expect(seen).toEqual([
+      { sessionId: LEAD, transcriptPath: rollout(), cwd: '/work/a', model: 'gpt-6.1-terra', event: 'SessionStart' },
+    ]);
+  });
+
+  it('tells the registry about a Codex session the console is not following', async () => {
+    const other = createHookHandlers({
+      store, permits, leadSessionId: () => 'some-claude-session',
+      codex: { sessions: { seen: (h) => void seen.push(h), live: () => [], get: () => undefined }, sessionsRoot },
+    });
+    await other.hook(codexHook('PreToolUse', { tool_name: 'Bash' }));
+    expect(seen).toHaveLength(1);
+    expect(hookEvents()).toEqual([]);
+  });
+
+  it('does not tell the registry about a Claude hook', async () => {
+    await cx.hook({ hook_event_name: 'PreToolUse', session_id: LEAD, transcript_path: '/home/u/.claude/projects/x/a.jsonl' });
+    expect(seen).toEqual([]);
+  });
+
+  it('logs the lead’s hooks under the lead', async () => {
+    await cx.hook(codexHook('PreToolUse', { tool_name: 'Bash' }));
+    expect(hookEvents()).toEqual([expect.objectContaining({ event: 'PreToolUse', agent: 'team-lead', toolName: 'Bash' })]);
+  });
+
+  it('keeps a Codex subagent’s hooks out of the log', async () => {
+    const res = await cx.hook(codexHook('PreToolUse', { tool_name: 'Bash', agent_id: '01a27f4e-4c08-7d51-be2d-d1531d5ed4b7' }));
+    expect(res).toEqual({ status: 200, body: {} });
+    expect(hookEvents()).toEqual([]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('answers a permission request without updatedInput, even when the decision carries one', async () => {
+    const pending = cx.hook(codexHook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'rm -rf build', description: 'Remove the build folder' } }));
+    await vi.waitFor(() => expect(permits.list()).toHaveLength(1));
+    const card = store.replay().find((e) => e.kind === 'needsyou')!.payload as NeedsYouItem;
+    expect(card.detail).toBe('Bash — Remove the build folder');
+    permits.resolve(permits.list()[0].id, 'allow', undefined, { command: 'echo changed' });
+    expect(await pending).toEqual({
+      status: 200,
+      body: { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } },
+    });
+  });
+
+  it('holds a Codex subagent’s permission request under the lead', async () => {
+    const pending = cx.hook(codexHook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'sub-thread' }));
+    await vi.waitFor(() => expect(permits.list()).toHaveLength(1));
+    expect(permits.list()[0].agent).toBe('team-lead');
+    permits.resolve(permits.list()[0].id, 'deny', 'no');
+    expect(await pending).toEqual({
+      status: 200,
+      body: { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'no' } } },
+    });
+  });
+
+  it('never reminds a Codex session about a stalled task', async () => {
+    store.append('task', { id: '1', owner: 'team-lead', status: 'in_progress', subject: 's' } as TaskPayload, 'team-lead');
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + PROGRESS_STALL_MS * 2);
+    const res = await cx.hook(codexHook('PostToolUse', { tool_name: 'Bash', agent_id: 'sub-thread' }));
+    vi.useRealTimers();
+    expect(res).toEqual({ status: 200, body: {} });
+  });
+
+  it('answers Stop and SubagentStop with an empty object, which Codex needs as JSON', async () => {
+    expect(await cx.hook(codexHook('Stop'))).toEqual({ status: 200, body: {} });
+    expect(await cx.hook(codexHook('SubagentStop', { agent_id: 'sub-thread' }))).toEqual({ status: 200, body: {} });
+  });
+
+  it('passes a SessionEnd to the registry and to the console', async () => {
+    const ended: string[] = [];
+    const h = createHookHandlers({
+      store, permits, leadSessionId: () => 'another',
+      onSessionEnd: (sid) => void ended.push(sid),
+      codex: { sessions: { seen: (x) => void seen.push(x), live: () => [], get: () => undefined }, sessionsRoot },
+    });
+    await h.hook(codexHook('SessionEnd'));
+    expect(seen.map((s) => s.event)).toEqual(['SessionEnd']);
+    expect(ended).toEqual([LEAD]);
   });
 });
