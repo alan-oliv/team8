@@ -102,7 +102,7 @@ export function TeamTrace({ agents, tasks, mail, startedAt, now, focused, onFocu
         <Stat testid="team-trace-waiting" label="WAITING ON YOU" value={String(waiting)} color={waiting ? 'var(--warn)' : undefined} />
         <Stat testid="team-trace-messages" label="MESSAGES" value={String(mail.length)} />
         <Stat testid="team-trace-tokens" label="TOKENS" value={formatTokens(agents.reduce((n, a) => n + a.contextTokens, 0))} />
-        <Stat testid="team-trace-spend" label="SPEND" value={formatCost(agents.reduce((n, a) => n + a.costUsd, 0))} />
+        <Stat testid="team-trace-spend" label="TEAMMATE SPEND" value={formatCost(agents.reduce((n, a) => n + a.costUsd, 0))} />
         <span style={{ flex: 1 }} />
         <span style={{ color: MUTED, fontSize: '10.5px', maxWidth: '300px', textWrap: 'pretty', lineHeight: 1.45 }}>
           one lane per teammate on the session clock — where each one has been, when it spoke, and who is still moving

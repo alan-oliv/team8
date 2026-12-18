@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { TranscriptRecord } from './transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from './providers/claude';
+import type { SessionRecord } from './record';
 import { totalCost, usageRecordsOf } from './usage';
 import { splitTok } from './cost';
 import {
@@ -33,7 +34,7 @@ const auditor = bySubagent.get('aauditor-8899aabbccddeeff')!;
 
 function digest(records: TranscriptRecord[]) {
   const fold = emptySubagentFold();
-  foldSubagentRecords(fold, records);
+  foldSubagentRecords(fold, records.map(recordOf));
   return digestOf(fold);
 }
 
@@ -47,7 +48,7 @@ function facts(): Map<string, SubagentFacts> {
   );
 }
 
-const leadSpawns = () => spawnsOf(fixture.parent.records);
+const leadSpawns = () => spawnsOf(fixture.parent.records.map(recordOf));
 
 describe('spawnsOf', () => {
   it('reads all three calls of a fan-out in dispatch order', () => {
@@ -82,7 +83,7 @@ describe('spawnsOf', () => {
   it('learns the agentId from an async launch without calling it a return', () => {
     // Only as far as the launches: a background launch answers at dispatch
     // time, and reading that as a return would finish every agent instantly.
-    const atLaunch = spawnsOf(fixture.parent.records.slice(0, 4));
+    const atLaunch = spawnsOf(fixture.parent.records.slice(0, 4).map(recordOf));
     expect(atLaunch.map((s) => s.agentId)).toEqual([
       'ascout-0011223344556677',
       'aauditor-8899aabbccddeeff',
@@ -102,7 +103,7 @@ describe('spawnsOf', () => {
   });
 
   it('closes a synchronous call on its own tool_result', () => {
-    expect(spawnsOf(scout.records)).toEqual([
+    expect(spawnsOf(scout.records.map(recordOf))).toEqual([
       expect.objectContaining({
         toolUseId: 'toolu_scout_child',
         name: 'grepper',
@@ -131,11 +132,11 @@ describe('spawnsOf', () => {
         },
       },
     ];
-    expect(spawnsOf(records)[0]).toMatchObject({ failed: true, returnedSummary: 'boom' });
+    expect(spawnsOf(records.map(recordOf))[0]).toMatchObject({ failed: true, returnedSummary: 'boom' });
   });
 
   it('ignores every tool that is not a subagent dispatch', () => {
-    expect(spawnsOf(grepper.records)).toEqual([]);
+    expect(spawnsOf(grepper.records.map(recordOf))).toEqual([]);
   });
 
   // One `Agent` call spawns a teammate, launches a workflow run or dispatches a
@@ -144,26 +145,29 @@ describe('spawnsOf', () => {
   // own and a run has its own console mode, so either one left in this tree
   // would be a second, wrong copy of something already on screen.
   describe('a dispatch that turns out not to be a subagent', () => {
-    const answered = (toolUseResult: Record<string, unknown>): TranscriptRecord[] => [
-      {
-        type: 'assistant',
-        uuid: 'turn',
-        timestamp: '2026-08-30T03:00:00.000Z',
-        message: {
-          content: [
-            { type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { name: 'kept' } },
-            { type: 'tool_use', id: 'toolu_b', name: 'Agent', input: { name: 'dropped' } },
-          ],
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'answer',
-        timestamp: '2026-08-30T03:00:01.000Z',
-        toolUseResult,
-        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b', content: 'ok' }] },
-      },
-    ];
+    const answered = (toolUseResult: Record<string, unknown>): SessionRecord[] =>
+      (
+        [
+          {
+            type: 'assistant',
+            uuid: 'turn',
+            timestamp: '2026-08-30T03:00:00.000Z',
+            message: {
+              content: [
+                { type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { name: 'kept' } },
+                { type: 'tool_use', id: 'toolu_b', name: 'Agent', input: { name: 'dropped' } },
+              ],
+            },
+          },
+          {
+            type: 'user',
+            uuid: 'answer',
+            timestamp: '2026-08-30T03:00:01.000Z',
+            toolUseResult,
+            message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b', content: 'ok' }] },
+          },
+        ] as TranscriptRecord[]
+      ).map(recordOf);
 
     it('drops a teammate spawn', () => {
       const spawns = spawnsOf(
@@ -227,7 +231,27 @@ describe('spawnsOf', () => {
         message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: long }] },
       },
     ];
-    expect(spawnsOf(records)[0].returnedSummary).toHaveLength(SUBAGENT_SUMMARY_CAP);
+    expect(spawnsOf(records.map(recordOf))[0].returnedSummary).toHaveLength(SUBAGENT_SUMMARY_CAP);
+  });
+
+  it('gives a dispatch answered by a result with no content no summary', () => {
+    const records: TranscriptRecord[] = [
+      {
+        type: 'assistant',
+        uuid: 'a',
+        timestamp: '2026-08-30T03:00:00.000Z',
+        message: { content: [{ type: 'tool_use', id: 'toolu_x', name: 'Task', input: {} }] },
+      },
+      {
+        type: 'user',
+        uuid: 'b',
+        timestamp: '2026-08-30T03:00:09.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_x' }] },
+      },
+    ];
+    const [spawn] = spawnsOf(records.map(recordOf));
+    expect(spawn.returnedAt).toBe(Date.parse('2026-08-30T03:00:09.000Z'));
+    expect(spawn).not.toHaveProperty('returnedSummary');
   });
 });
 
@@ -235,7 +259,7 @@ describe('foldSubagentRecords', () => {
   it('reads the whole file the same way as one chunk at a time', () => {
     const whole = digest(scout.records);
     const chunked = emptySubagentFold();
-    for (const rec of scout.records) foldSubagentRecords(chunked, [rec]);
+    for (const rec of scout.records) foldSubagentRecords(chunked, [recordOf(rec)]);
     expect(digestOf(chunked)).toEqual(whole);
   });
 
@@ -258,12 +282,12 @@ describe('foldSubagentRecords', () => {
   it('prices those records at list price, each on the model it reports', () => {
     const own = digest(scout.records);
     expect(own.costUsd).toBeGreaterThan(0);
-    expect(own.costUsd).toBeCloseTo(totalCost(usageRecordsOf(scout.records)), 12);
+    expect(own.costUsd).toBeCloseTo(totalCost(usageRecordsOf(scout.records.map(recordOf))), 12);
   });
 
   it('records the four billed classes behind those tokens, on the same basis', () => {
     const own = digest(scout.records);
-    expect(own.tokenSplit).toEqual(splitTok(usageRecordsOf(scout.records)));
+    expect(own.tokenSplit).toEqual(splitTok(usageRecordsOf(scout.records.map(recordOf))));
     expect(own.tokenSplit!.in + own.tokenSplit!.out + own.tokenSplit!.cacheWrite).toBe(own.tokens);
   });
 
@@ -322,7 +346,7 @@ describe('buildSubagentTree', () => {
       },
     ];
     const built = buildSubagentTree(
-      [{ agent: 'team-lead', spawns: spawnsOf(sequential) }],
+      [{ agent: 'team-lead', spawns: spawnsOf(sequential.map(recordOf)) }],
       new Map(),
     );
     expect(built['team-lead'].map((s) => s.siblingGroup)).toEqual(['turn-1', 'turn-2']);
@@ -442,7 +466,7 @@ describe('buildSubagentTree', () => {
         timestamp: '2026-08-30T03:00:00.000Z',
         message: { content: [{ type: 'tool_use', id: 'toolu_loop', name: 'Agent', input: {} }] },
       },
-    ]);
+    ].map(recordOf));
     const looped = new Map<string, SubagentFacts>([
       ['toolu_loop', { digest: { ...digestOf(emptySubagentFold()), spawns: selfSpawn } }],
     ]);
@@ -499,11 +523,11 @@ it('ends every agent a resumed session sweeps, not just the first', () => {
   };
 
   const spawns = spawnsOf([
-    dispatch('toolu_a', 'aAAA'),
-    launched('toolu_a', 'aAAA'),
-    dispatch('toolu_b', 'aBBB'),
-    launched('toolu_b', 'aBBB'),
-    sweep,
+    recordOf(dispatch('toolu_a', 'aAAA')),
+    recordOf(launched('toolu_a', 'aAAA')),
+    recordOf(dispatch('toolu_b', 'aBBB')),
+    recordOf(launched('toolu_b', 'aBBB')),
+    recordOf(sweep),
   ]);
 
   expect(spawns).toHaveLength(2);

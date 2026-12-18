@@ -30,6 +30,7 @@ it('draws one lane per teammate, lead first, and counts the team in the header',
     String(state.agents.filter((a) => a.status === 'working').length),
   );
   expect(screen.getByTestId('team-trace-messages').textContent).toBe(String(state.mail.length));
+  expect(screen.getByTestId('team-trace-header').textContent).toContain('TEAMMATE SPEND');
   // A spawn mark on the lead's lane per teammate; every lane has a bar.
   const lead = screen.getAllByTestId('team-trace-lane')[0];
   expect(within(lead).getAllByTestId('team-trace-mark').filter((m) => m.dataset.kind === 'spawn')).toHaveLength(state.agents.length - 1);

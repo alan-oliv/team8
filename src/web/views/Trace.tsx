@@ -163,7 +163,7 @@ export function Trace({ agent, model, subagents, now, selected, onSelect }: Trac
         />
         <Stat
           testid="trace-spend"
-          label={flat.every((r) => r.subagent.costUsd !== undefined) ? 'SPEND' : 'SPEND · DERIVED'}
+          label={flat.every((r) => r.subagent.costUsd !== undefined) ? 'SUBAGENT SPEND' : 'SUBAGENT SPEND · DERIVED'}
           value={formatCost(spend)}
         />
         <span style={{ flex: 1 }} />

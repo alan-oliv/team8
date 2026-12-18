@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openStore, type Store, type StoredEvent } from '../store';
+import { logPathFor, openStore, RECORD_FORMAT, type Store, type StoredEvent } from '../store';
 import type { InboxEntry } from '../../shared/mailbox';
 import {
   startFileIngest,
@@ -15,7 +15,9 @@ import {
 import { dedupeUsage, tokensOf, totalCost, usageRecordsOf } from '../../shared/usage';
 import { splitTok } from '../../shared/cost';
 import { buildRoster } from '../../shared/roster';
-import { toTranscriptLines, type TranscriptRecord } from '../../shared/transcript';
+import { recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
+import type { ToolCallPart } from '../../shared/record';
+import { toTranscriptLines } from '../../shared/transcript';
 import { project } from '../project';
 import { foldWorkflows } from '../workflow';
 import type { Agent, WorkflowRun } from '../../shared/domain';
@@ -37,6 +39,7 @@ beforeEach(async () => {
     teams: path.join(home, 'teams'),
     tasks: path.join(home, 'tasks'),
     sessions: path.join(home, 'sessions'),
+    statusLines: path.join(home, 'session-deck', 'status'),
   };
   for (const p of Object.values(paths)) await fs.mkdir(p, { recursive: true });
   store = openStore(path.join(home, 'events.db'));
@@ -336,11 +339,11 @@ describe('a message the recipient has drained', () => {
   });
 });
 
-// transcript.ts derives a Diff from an Edit/Write tool_use's own input rather
-// than shelling to git, so the ingest side of that feature is just this: the
-// raw record must reach the store with old_string/new_string untouched. No
-// admission or attribution logic here is diff-specific.
-describe('an Edit tool_use reaches the store with its old_string/new_string intact', () => {
+// transcript.ts derives a Diff from a call's own edits rather than shelling to
+// git, so the ingest side of that feature is just this: the record must reach
+// the store with the edit's before and after strings untouched. No admission or
+// attribution logic here is diff-specific.
+describe("an Edit reaches the store with its edit's strings intact", () => {
   const CHARLIE = path.join('subagents', 'agent-aprobe-charlie-12ee4cb1ed35cf7c.jsonl');
 
   async function sweep(): Promise<StoredEvent[]> {
@@ -354,7 +357,7 @@ describe('an Edit tool_use reaches the store with its old_string/new_string inta
     return store.replay();
   }
 
-  it('stores the tool_use input verbatim, unmodified by ingest', async () => {
+  it("stores the Edit's strings verbatim, unmodified by ingest", async () => {
     await layout();
     const record = {
       type: 'assistant',
@@ -378,15 +381,12 @@ describe('an Edit tool_use reaches the store with its old_string/new_string inta
       .map((e) => e.payload as TranscriptPayload)
       .filter((p) => p.agent === 'probe-charlie')
       .flatMap((p) => p.records)
-      .find((r) => r.uuid === 'edit-1');
+      .find((r) => r.id === 'edit-1');
 
     expect(stored).toBeDefined();
-    const content = stored!.message!.content as Array<{ input?: Record<string, unknown> }>;
-    expect(content[0].input).toEqual({
-      file_path: '/repo/a.ts',
-      old_string: 'const x = 1;',
-      new_string: 'const x = 2;',
-    });
+    expect((stored!.parts[0] as ToolCallPart).edits).toEqual([
+      { path: '/repo/a.ts', before: 'const x = 1;', after: 'const x = 2;' },
+    ]);
 
     // And the whole point: toTranscriptLines can now build a real Diff from it.
     const line = toTranscriptLines(stored!, 'probe-charlie')[0];
@@ -417,6 +417,7 @@ describe('startFileIngest with roots that do not exist', () => {
       teams: path.join(bare, 'teams'),
       tasks: path.join(bare, 'tasks'),
       sessions: path.join(bare, 'sessions'),
+      statusLines: path.join(bare, 'session-deck', 'status'),
     };
     const ingest = startFileIngest(store, { paths: missing, sweepIntervalMs: 0 });
     try {
@@ -456,7 +457,7 @@ describe('startFileIngest', () => {
     const tp = transcripts[0].payload as TranscriptPayload;
     expect(tp.agent).toBe('probe-charlie');
     expect(tp.records).toHaveLength(21);
-    expect(tp.records[0].uuid).toBe('11e6d4d8-e189-4e20-af44-164cbfed2cfa');
+    expect(tp.records[0].id).toBe('11e6d4d8-e189-4e20-af44-164cbfed2cfa');
 
     const task = of(events, 'task').at(-1)!.payload as TaskPayload;
     expect(task.id).toBe('1');
@@ -579,7 +580,7 @@ describe('startFileIngest', () => {
           .find((p) => p.agent === 'probe-bravo');
         return found;
       });
-      expect(hit.records[0].uuid).toBe('live-uuid');
+      expect(hit.records[0].id).toBe('live-uuid');
     } finally {
       ingest.close();
     }
@@ -711,16 +712,16 @@ describe('transcript latency', () => {
     try {
       await write(leadTranscript(), 'poll-1');
       await ingest.sweep(); // discovery, as at boot: registers the lead's transcript
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['poll-1']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['poll-1']);
 
       await write(leadTranscript(), 'poll-2');
       // The next sweep is a minute away and there is no watcher, so only the
       // tail poll can land this.
       const hit = await waitFor(
-        () => recordsFor('team-lead').find((r) => r.uuid === 'poll-2'),
+        () => recordsFor('team-lead').find((r) => r.id === 'poll-2'),
         3000,
       );
-      expect(hit.uuid).toBe('poll-2');
+      expect(hit.id).toBe('poll-2');
     } finally {
       ingest.close();
     }
@@ -737,7 +738,7 @@ describe('transcript latency', () => {
       await write(charlieTranscript(), 'hook-1');
       await ingest.drainAgent('probe-charlie');
       expect(recordsFor('probe-charlie')).toHaveLength(before + 1);
-      expect(recordsFor('probe-charlie').at(-1)!.uuid).toBe('hook-1');
+      expect(recordsFor('probe-charlie').at(-1)!.id).toBe('hook-1');
     } finally {
       ingest.close();
     }
@@ -772,11 +773,11 @@ describe('transcript latency', () => {
     try {
       await write(leadTranscript(), 'lead-1');
       await ingest.sweep();
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['lead-1']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['lead-1']);
 
       await write(leadTranscript(), 'lead-2', 'user');
       await ingest.drainAgent('team-lead');
-      expect(recordsFor('team-lead').map((r) => r.uuid)).toEqual(['lead-1', 'lead-2']);
+      expect(recordsFor('team-lead').map((r) => r.id)).toEqual(['lead-1', 'lead-2']);
     } finally {
       ingest.close();
     }
@@ -814,7 +815,7 @@ describe('transcript latency', () => {
       await waitFor(() => (recordsFor('team-lead').length >= total ? true : undefined));
       await settle();
 
-      const uuids = recordsFor('team-lead').map((r) => r.uuid);
+      const uuids = recordsFor('team-lead').map((r) => r.id);
       expect(new Set(uuids).size).toBe(total);
       expect(uuids).toHaveLength(total);
     } finally {
@@ -841,7 +842,7 @@ describe('transcript latency', () => {
     const ingest = await startWithoutFsWatch({ sweepIntervalMs: 50, tailPollMs: 50 });
     try {
       await write(leadTranscript(), 'before-close');
-      await waitFor(() => recordsFor('team-lead').find((r) => r.uuid === 'before-close'), 3000);
+      await waitFor(() => recordsFor('team-lead').find((r) => r.id === 'before-close'), 3000);
     } finally {
       ingest.close();
     }
@@ -907,9 +908,9 @@ describe('transcript batching', () => {
     expect(payloads.map((p) => p.fromStart === true)).toEqual([true, false, false]);
     expect(payloads.map((p) => p.totals !== undefined)).toEqual([false, false, true]);
     // Reassembled, the batches are the file, in file order.
-    expect(payloads.flatMap((p) => p.records.map((r) => r.uuid))).toEqual(records.map((r) => r.uuid));
+    expect(payloads.flatMap((p) => p.records.map((r) => r.id))).toEqual(records.map((r) => r.uuid));
 
-    const expected = dedupeUsage(usageRecordsOf(records));
+    const expected = dedupeUsage(usageRecordsOf(records.map(recordOf)));
     expect(payloads.at(-1)!.totals!.costUsd).toBeCloseTo(totalCost(expected), 12);
     expect(payloads.at(-1)!.totals!.tokens).toBe(tokensOf(expected));
   });
@@ -951,7 +952,7 @@ describe('transcript batching', () => {
       const kept = stored.reduce((n, p) => n + p.records.length, 0);
       expect(kept).toBeLessThan(records.length);
       expect(stored.at(-1)!.totals!.costUsd).toBeCloseTo(
-        totalCost(dedupeUsage(usageRecordsOf(records))),
+        totalCost(dedupeUsage(usageRecordsOf(records.map(recordOf)))),
         12,
       );
     } finally {
@@ -976,7 +977,7 @@ describe('transcript batching', () => {
       await ingest.sweep();
       const first = of(store.replay(), 'transcript');
       expect(first).toHaveLength(1);
-      const truth = totalCost(dedupeUsage(usageRecordsOf(records)));
+      const truth = totalCost(dedupeUsage(usageRecordsOf(records.map(recordOf))));
       expect((first[0].payload as TranscriptPayload).totals!.costUsd).toBeCloseTo(truth, 12);
 
       // A console restart loses the tail offset, so the whole file is read
@@ -1106,8 +1107,8 @@ describe('a stranger that shares a teammate name', () => {
       );
       await ingest.sweep(); // and our teammate says one more thing
 
-      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(all))), 12);
-      const truthSplit = splitTok(dedupeUsage(usageRecordsOf(all)));
+      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(all.map(recordOf)))), 12);
+      const truthSplit = splitTok(dedupeUsage(usageRecordsOf(all.map(recordOf))));
       expect(storedTotals().split).toEqual(truthSplit);
     } finally {
       ingest.close();
@@ -1171,7 +1172,7 @@ describe('a stranger that shares a teammate name', () => {
       );
       await ingest.sweep();
 
-      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(ours))), 12);
+      expect(storedTotals().costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(ours.map(recordOf)))), 12);
       expect(storedRecords()).toBe(2);
     } finally {
       ingest.close();
@@ -1214,7 +1215,7 @@ describe('a stranger that shares a teammate name', () => {
       'probe-charlie',
       'twin',
     ]);
-    const truth = totalCost(dedupeUsage(usageRecordsOf(ours)));
+    const truth = totalCost(dedupeUsage(usageRecordsOf(ours.map(recordOf))));
     expect(state.agents.find((a) => a.name === 'twin')!.costUsd).toBeCloseTo(truth, 12);
     expect(state.totalCostUsd!).toBeCloseTo(truth, 12);
     expect(storedRecords()).toBe(ours.length);
@@ -1291,7 +1292,7 @@ describe('a transcript FILE is the identity, not the name it carries', () => {
     );
 
   const costOf = (records: unknown[]) =>
-    totalCost(dedupeUsage(usageRecordsOf(records as TranscriptRecord[])));
+    totalCost(dedupeUsage(usageRecordsOf((records as TranscriptRecord[]).map(recordOf))));
   const worker = () => project(store.replay(), false).agents.find((a) => a.name === 'worker')!;
   const storedRecords = () =>
     of(store.replay(), 'transcript').reduce(
@@ -1846,7 +1847,7 @@ describe('lead session chain (/branch)', () => {
       expect(lead.transcript.map((l) => l.text)).toEqual(['pre 0', 'pre 1', 'pre 2', 'post 0', 'post 1']);
       // Cost grows by exactly the new content — the shared prefix's message
       // ids collide across the two files, so totalsFor's merge cannot double them.
-      const expected = totalCost(dedupeUsage(usageRecordsOf([...before, ...after])));
+      const expected = totalCost(dedupeUsage(usageRecordsOf([...before, ...after].map(recordOf))));
       expect(lead.costUsd).toBeCloseTo(expected, 9);
       expect(lead.costUsd).toBeGreaterThan(preCost);
     } finally {
@@ -1878,7 +1879,7 @@ describe('lead session chain (/branch)', () => {
     const mate = project(store.replay(), false).agents.find((a) => a.name === 'newmate');
     expect(mate).toBeDefined();
     expect(mate!.transcript.length).toBeGreaterThan(0);
-    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords))), 9);
+    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords.map(recordOf)))), 9);
   });
 
   it('PROOF: a session not forked from ours stays out of the roster, the feed and totalCostUsd', async () => {
@@ -1908,7 +1909,7 @@ describe('lead session chain (/branch)', () => {
     const state = project(store.replay(), false);
     expect(state.agents.map((a) => a.name)).not.toContain('stranger');
     expect(state.agents.flatMap((a) => a.transcript).some((l) => l.text.includes('stranger'))).toBe(false);
-    expect(state.totalCostUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(leadRecords))), 9);
+    expect(state.totalCostUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(leadRecords.map(recordOf)))), 9);
   });
 });
 
@@ -1937,6 +1938,28 @@ describe("the lead session's own file", () => {
       .filter((p) => p.sessionName);
     expect(named.at(-1)?.sessionName).toBe('agents-team-design-3');
     expect(project(store.replay(), false).sessionName).toBe('agents-team-design-3');
+  });
+
+  it("takes Claude Code's billed total from Session Deck's saved status line", async () => {
+    await layout();
+    await fs.writeFile(
+      path.join(paths.statusLines, `${LEAD_SESSION}.json`),
+      JSON.stringify({ session_id: LEAD_SESSION, cost: { total_cost_usd: 99 } }),
+    );
+    await fs.writeFile(
+      path.join(paths.statusLines, 'someone-else.json'),
+      JSON.stringify({ session_id: 'someone-else', cost: { total_cost_usd: 500 } }),
+    );
+    const ingest = startFileIngest(store, { paths, sweepIntervalMs: 0, leadSessionId: LEAD_SESSION });
+    try {
+      await settle();
+      await ingest.sweep();
+    } finally {
+      ingest.close();
+    }
+    const state = project(store.replay(), false);
+    expect(state.totalCostUsd).toBe(99);
+    expect(state.unrecordedCostUsd).toBeGreaterThan(0);
   });
 
   it('ignores a session file belonging to another session', async () => {
@@ -2186,9 +2209,9 @@ describe('subagent trees', () => {
       .filter(Boolean)
       .map((line) => JSON.parse(line) as TranscriptRecord);
     expect(state.totalCostUsd).toBeCloseTo(
-      totalCost(usageRecordsOf(tree.parent.records as TranscriptRecord[])) +
-        totalCost(usageRecordsOf(charlie)) +
-        totalCost(usageRecordsOf(sub('ascout-0011223344556677').records as TranscriptRecord[])),
+      totalCost(usageRecordsOf((tree.parent.records as TranscriptRecord[]).map(recordOf))) +
+        totalCost(usageRecordsOf(charlie.map(recordOf))) +
+        totalCost(usageRecordsOf((sub('ascout-0011223344556677').records as TranscriptRecord[]).map(recordOf))),
       9,
     );
   });
@@ -2446,7 +2469,7 @@ describe('tmux-backend teammates', () => {
     const mate = project(store.replay(), false).agents.find((a) => a.name === MATE);
     expect(mate).toBeDefined();
     expect(mate!.transcript.map((l) => l.text)).toEqual(['mate 0', 'mate 1', 'mate 2', 'mate 3', 'mate 4']);
-    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords))), 9);
+    expect(mate!.costUsd).toBeCloseTo(totalCost(dedupeUsage(usageRecordsOf(mateRecords.map(recordOf)))), 9);
   });
 
   it("keeps a sibling session that names another team out, even under a member's name", async () => {
@@ -2691,7 +2714,7 @@ describe('tail states across ingests', () => {
       .map((e) => e.payload as TranscriptPayload)
       .filter((p) => p.totals)
       .at(-1)!;
-    expect(last.records.map((r) => r.uuid)).toEqual(['rec-3']);
+    expect(last.records.map((r) => r.id)).toEqual(['rec-3']);
     expect(last.totals!.tokens).toBe(4500);
   });
 
@@ -2724,5 +2747,65 @@ describe('tail states across ingests', () => {
     await second.sweep();
     second.close();
     expect(of(store.replay(), 'transcript').map((e) => e.agent)).toContain('later');
+  });
+});
+
+// A log written before the record format stamp holds Claude's own lines. Those
+// rows are dropped on load, and the boot sweep's re-read of the session files is
+// what puts the transcript back, in the console's own shape.
+describe('an old log', () => {
+  it("drops the unstamped transcript rows and rebuilds the lead's from its file", async () => {
+    await layout();
+    const leadTranscript = path.join(paths.projects, SLUG, `${LEAD_SESSION}.jsonl`);
+    const lines = [
+      { type: 'user', uuid: 'u1', timestamp: '2026-08-27T15:20:00.000Z', message: { role: 'user', content: 'go' } },
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        timestamp: '2026-08-27T15:20:05.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      },
+    ];
+    await fs.writeFile(leadTranscript, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+    store.close();
+    const dbPath = path.join(home, 'events.db');
+    const log = logPathFor(dbPath, TEAM);
+    await fs.mkdir(path.dirname(log), { recursive: true });
+    const old = { agent: 'team-lead', records: [{ type: 'user', uuid: 'old', message: { content: 'stale' } }] };
+    await fs.writeFile(log, `${JSON.stringify({ seq: 1, ts: 1, kind: 'transcript', agent: 'team-lead', payload: old, team: TEAM })}\n`);
+    store = openStore(dbPath, TEAM);
+
+    const ingest = startFileIngest(store, {
+      paths,
+      teamName: TEAM,
+      leadSessionId: LEAD_SESSION,
+      leadName: 'team-lead',
+      sweepIntervalMs: 0,
+      tailPollMs: 0,
+    });
+    try {
+      await ingest.sweep();
+    } finally {
+      ingest.close();
+    }
+
+    const lead = of(store.replay(), 'transcript')
+      .map((e) => e.payload as TranscriptPayload)
+      .filter((p) => p.agent === 'team-lead')
+      .flatMap((p) => p.records);
+    expect(lead.map((r) => [r.id, r.role])).toEqual([
+      ['u1', 'user'],
+      ['a1', 'assistant'],
+    ]);
+
+    store.close();
+    const onDisk = (await fs.readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { kind: string; v?: unknown });
+    expect(onDisk.some((r) => r.kind === 'transcript')).toBe(true);
+    expect(onDisk.filter((r) => r.kind === 'transcript').every((r) => r.v === RECORD_FORMAT)).toBe(true);
+    store = openStore(dbPath, TEAM);
   });
 });

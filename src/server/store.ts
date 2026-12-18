@@ -19,9 +19,10 @@ import {
   usageRecordsOf,
 } from '../shared/usage';
 import { splitTok, type TokenSplit } from '../shared/cost';
-import type { TranscriptRecord } from '../shared/transcript';
+import type { SessionRecord } from '../shared/record';
 import { dispatchIdsOf, resultIdsOf } from '../shared/subagents';
 import { planWriteOf } from './plan';
+import { recordsOf } from './project';
 
 export type EventKind =
   | 'roster'
@@ -172,8 +173,15 @@ export function scratchLogPath(dbPath: string, runId: string): string {
  */
 export const STALE_LOG_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * The shape of the records inside a `transcript` row. A row written under
+ * another shape is dropped on load: the boot sweep re-reads the session files,
+ * and every other kind of row holds nothing of a CLI's format.
+ */
+export const RECORD_FORMAT = 2;
+
 function encode(event: StoredEvent, team: string): string {
-  return `${JSON.stringify({ ...event, team })}\n`;
+  return `${JSON.stringify({ ...event, team, v: RECORD_FORMAT })}\n`;
 }
 
 /**
@@ -184,15 +192,16 @@ function encode(event: StoredEvent, team: string): string {
  * nothing: the startup sweep re-reads the source files.
  */
 function decode(line: string): { team: string; event: StoredEvent } | null {
-  let raw: Partial<StoredEvent & { team: unknown }>;
+  let raw: Partial<StoredEvent & { team: unknown; v: unknown }>;
   try {
-    raw = JSON.parse(line) as Partial<StoredEvent & { team: unknown }>;
+    raw = JSON.parse(line) as Partial<StoredEvent & { team: unknown; v: unknown }>;
   } catch {
     return null;
   }
   if (typeof raw?.seq !== 'number' || typeof raw.ts !== 'number' || typeof raw.kind !== 'string') {
     return null;
   }
+  if (raw.kind === 'transcript' && raw.v !== RECORD_FORMAT) return null;
   return {
     // A log written before the log was team-scoped has no `team`.
     team: typeof raw.team === 'string' ? raw.team : '',
@@ -219,12 +228,6 @@ function toolUseIdOf(payload: unknown): string | undefined {
 // Two scalars off a TranscriptPayload (project.ts owns the shape). The store
 // cannot rewrite a payload without forcing a whole-file compaction, but it can
 // read one to decide whether to keep the row — the same exception needsYouId is.
-function recordCount(payload: unknown): number {
-  const recs =
-    payload && typeof payload === 'object' ? (payload as { records?: unknown }).records : undefined;
-  return Array.isArray(recs) ? recs.length : 0;
-}
-
 function readsFromStart(payload: unknown): boolean {
   return (
     payload !== null &&
@@ -253,12 +256,6 @@ function totalsOf(payload: unknown): Snapshot | undefined {
   return totals != null && typeof totals === 'object' ? (totals as Snapshot) : undefined;
 }
 
-function recordsOf(payload: unknown): TranscriptRecord[] {
-  const recs =
-    payload && typeof payload === 'object' ? (payload as { records?: unknown }).records : undefined;
-  return Array.isArray(recs) ? (recs as TranscriptRecord[]) : [];
-}
-
 /**
  * The snapshot project() would derive from these rows by summing their records
  * — its own fallback when the log carries none, reproduced here so the store
@@ -267,11 +264,9 @@ function recordsOf(payload: unknown): TranscriptRecord[] {
  * aggregate to them: an aggregate is not a term, and a cut can split a group.
  */
 function usageFrom(rows: StoredEvent[]): Snapshot {
-  const recs: TranscriptRecord[] = [];
-  // A null row would throw inside usageRecordsOf, and a throw HERE takes the
-  // whole store down rather than one publish. parseLine keeps such rows out,
-  // but the log is a text file an operator can hand-edit.
-  for (const e of rows) for (const r of recordsOf(e.payload)) if (r != null) recs.push(r);
+  // A throw HERE takes the whole store down rather than one publish, which is
+  // why every read of a row's records goes through recordsOf.
+  const recs = rows.flatMap((e) => recordsOf(e.payload));
   const usage = dedupeUsage(usageRecordsOf(recs));
   return { costUsd: totalCost(usage), tokens: tokensOf(usage), split: splitTok(usage) };
 }
@@ -289,7 +284,7 @@ function withTotals(e: StoredEvent, totals: Snapshot): StoredEvent {
  * rides along — `totals` above all, a cumulative snapshot of the whole
  * transcript, so trimming records must never trim cost with them.
  */
-function withRecords(e: StoredEvent, records: TranscriptRecord[]): StoredEvent {
+function withRecords(e: StoredEvent, records: SessionRecord[]): StoredEvent {
   return { ...e, payload: { ...(e.payload as object), records } };
 }
 
@@ -356,7 +351,7 @@ function transcriptDrops(events: StoredEvent[]): {
   const losing = new Set<string>();
 
   // Anchors stay outside the budget: the lead's Write or Edit of its plan, its
-  // `Task`/`Agent` dispatches and the results that answered them. The plan tab
+  // subagent dispatches and the results that answered them. The plan tab
   // and the trace tree are folded from exactly these, and they are among the
   // oldest records of any run, so a budget that dropped them emptied both views
   // in every long session and on every restart. A few dozen records per agent,
@@ -366,7 +361,7 @@ function transcriptDrops(events: StoredEvent[]): {
     if (e.kind !== 'transcript') continue;
     for (const rec of recordsOf(e.payload)) for (const id of dispatchIdsOf(rec)) dispatches.add(id);
   }
-  const isAnchor = (rec: TranscriptRecord) =>
+  const isAnchor = (rec: SessionRecord) =>
     planWriteOf(rec) !== undefined ||
     dispatchIdsOf(rec).length > 0 ||
     resultIdsOf(rec).some((id) => dispatches.has(id));
@@ -391,10 +386,10 @@ function transcriptDrops(events: StoredEvent[]): {
       losing.add(agent);
       continue;
     }
-    const held = recordCount(e.payload);
+    const all = recordsOf(e.payload);
+    const held = all.length;
     const room = TRANSCRIPT_RECORDS_PER_AGENT - records;
     if (held > room) {
-      const all = recordsOf(e.payload);
       const cut = all.length - room;
       trimmed.set(e, withRecords(e, [...all.slice(0, cut).filter(isAnchor), ...all.slice(cut)]));
       keptRecords.set(agent, TRANSCRIPT_RECORDS_PER_AGENT);

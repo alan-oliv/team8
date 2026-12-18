@@ -1,5 +1,5 @@
 import { parseTeammateFrames } from '../../shared/mailbox';
-import { parseLine, type TranscriptRecord } from '../../shared/transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../../shared/providers/claude';
 import { totalCost, usageRecordsOf } from '../../shared/usage';
 import { classifyTool, type Category } from './classify';
 
@@ -149,7 +149,7 @@ export function readTrace(name: string, role: Role, lines: string[]): AgentTrace
   });
 
   trace.tools = [...tools.values()];
-  trace.costUsd = totalCost(usageRecordsOf(records));
+  trace.costUsd = totalCost(usageRecordsOf(records.map(recordOf)));
   if (!Number.isFinite(trace.firstAt)) trace.firstAt = trace.lastAt = 0;
   return trace;
 }

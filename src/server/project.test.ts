@@ -10,7 +10,9 @@ import {
 } from './project';
 import { TRANSCRIPT_RECORDS_PER_AGENT, type StoredEvent, type EventKind } from './store';
 import type { TeamConfig, Sidecar } from '../shared/roster';
-import { parseLine, TRANSCRIPT_TEXT_CAP, type TranscriptRecord } from '../shared/transcript';
+import { parseLine, recordOf, type ClaudeLine as TranscriptRecord } from '../shared/providers/claude';
+import type { SessionRecord, ToolResultPart } from '../shared/record';
+import { TRANSCRIPT_TEXT_CAP } from '../shared/transcript';
 import { contextOccupancy, dedupeUsage, totalCost, tokensOf, usageRecordsOf } from '../shared/usage';
 import { splitTok, type TokenSplit } from '../shared/cost';
 import type { InboxEntry } from '../shared/mailbox';
@@ -24,11 +26,11 @@ vi.mock('../shared/transcript', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../shared/transcript')>();
   return {
     ...actual,
-    toTranscriptLines: (rec: TranscriptRecord, agent?: string) => {
+    toTranscriptLines: (rec: SessionRecord, agent?: string) => {
       derivations.lines++;
       return actual.toTranscriptLines(rec, agent);
     },
-    currentToolOf: (rec: TranscriptRecord) => {
+    currentToolOf: (rec: SessionRecord) => {
       derivations.tools++;
       return actual.currentToolOf(rec);
     },
@@ -69,7 +71,7 @@ function buildLog(configOverride?: TeamConfig | null): StoredEvent[] {
   };
 
   push('roster', { config, sidecars });
-  for (const [agent, file] of TRANSCRIPTS) push('transcript', { agent, records: recordsOf(file) }, agent);
+  for (const [agent, file] of TRANSCRIPTS) push('transcript', { agent, records: recordsOf(file).map(recordOf) }, agent);
   for (const t of tasks) push('task', t);
   for (const s of snapshots) {
     push('mail', { source: 'inbox', to: s.path.replace(/\.json$/, ''), entries: s.entries }, s.path);
@@ -124,10 +126,38 @@ describe('project', () => {
     expect(state.totalTokens).toBe(118353);
   });
 
+  describe('Claude Code’s billed total', () => {
+    const withBilled = (totalCostUsd: number, agent = 'team-lead') => {
+      const events = buildLog();
+      events.push({ seq: events.length + 1, ts: 1787843500000, kind: 'statusline', agent, payload: { totalCostUsd } });
+      return project(events, false);
+    };
+
+    it('is absent when no status line carried a cost, and the total is the transcripts', () => {
+      expect(state.unrecordedCostUsd).toBeUndefined();
+    });
+
+    it('becomes the session total, with the part no transcript records named', () => {
+      const billed = withBilled(state.totalCostUsd + 0.51);
+      expect(billed.totalCostUsd).toBeCloseTo(state.totalCostUsd + 0.51, 9);
+      expect(billed.unrecordedCostUsd).toBeCloseTo(0.51, 9);
+    });
+
+    it('never pulls the total below the transcripts, as a lagging or restarted counter would', () => {
+      const behind = withBilled(state.totalCostUsd - 0.3);
+      expect(behind.totalCostUsd).toBeCloseTo(state.totalCostUsd, 9);
+      expect(behind.unrecordedCostUsd).toBe(0);
+    });
+
+    it('takes only the lead’s status line', () => {
+      expect(withBilled(state.totalCostUsd + 5, 'probe-alpha').unrecordedCostUsd).toBeUndefined();
+    });
+  });
+
   it('prefers substatus tokenCount and falls back to transcript occupancy', () => {
     expect(byName['probe-charlie'].contextTokens).toBe(23639);
     expect(byName['probe-alpha'].contextTokens).toBe(
-      contextOccupancy(recordsOf('transcript-agent-aprobe-alpha-84fd551b27de6433.jsonl')),
+      contextOccupancy(recordsOf('transcript-agent-aprobe-alpha-84fd551b27de6433.jsonl').map(recordOf)),
     );
   });
 
@@ -153,7 +183,7 @@ describe('project', () => {
     }));
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config, sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } },
     ];
     const solo = project(log, false).agents.find((a) => a.name === 'solo')!;
     expect(solo.transcript).toHaveLength(PROJECTED_TRANSCRIPT_LINES);
@@ -195,7 +225,7 @@ describe('project', () => {
           ],
         },
       }));
-      log.push({ seq: ++seq, ts: 0, kind: 'transcript', agent: `agent-${i}`, payload: { agent: `agent-${i}`, records } });
+      log.push({ seq: ++seq, ts: 0, kind: 'transcript', agent: `agent-${i}`, payload: { agent: `agent-${i}`, records: records.map(recordOf) } });
     }
     const bytes = Buffer.byteLength(JSON.stringify(project(log, false)));
     expect(bytes).toBeLessThan(200 * 1024);
@@ -215,7 +245,7 @@ describe('project', () => {
       ts: 1787843500000,
       kind: 'transcript',
       agent: 'probe-alpha',
-      payload: { agent: 'probe-alpha', records: [oversized('oversized-1', 30_000)] },
+      payload: { agent: 'probe-alpha', records: [oversized('oversized-1', 30_000)].map(recordOf) },
     });
     const projected = project(log, false);
     expect(projected.agents.find((a) => a.name === 'probe-alpha')!.transcript.length).toBeGreaterThan(0);
@@ -235,14 +265,14 @@ describe('project', () => {
     const records = [oversized('oversized-1', 30_000)];
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config, sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } },
     ];
     const line = project(log, false).agents[0].transcript[0];
     expect(line.text).toHaveLength(TRANSCRIPT_TEXT_CAP);
 
-    const stored = (log[1].payload as { records: TranscriptRecord[] }).records[0];
-    const block = (stored.message!.content as Array<{ content: string }>)[0];
-    expect(block.content).toHaveLength(30_000);
+    const stored = (log[1].payload as { records: SessionRecord[] }).records[0];
+    const block = stored.parts[0] as ToolResultPart;
+    expect(block.text).toHaveLength(30_000);
   });
 
   // `parseLine` keeps non-object records out of the store, so this only happens
@@ -268,12 +298,12 @@ describe('project', () => {
       message: { content: [{ type: 'text', text }] },
     });
     const corrupt = [
-      speech('solo-1', 'solo one'),
+      recordOf(speech('solo-1', 'solo one')),
       'a-string',
       42,
       true,
-      speech('solo-2', 'solo two'),
-    ] as unknown as TranscriptRecord[];
+      recordOf(speech('solo-2', 'solo two')),
+    ] as unknown as SessionRecord[];
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config, sidecars: [] } },
       { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: corrupt } },
@@ -282,7 +312,7 @@ describe('project', () => {
         ts: 0,
         kind: 'transcript',
         agent: 'other',
-        payload: { agent: 'other', records: [speech('other-1', 'other one')] },
+        payload: { agent: 'other', records: [speech('other-1', 'other one')].map(recordOf) },
       },
     ];
 
@@ -290,6 +320,25 @@ describe('project', () => {
     const named = Object.fromEntries(projected.agents.map((a) => [a.name, a]));
     expect(named['solo'].transcript.map((l) => l.text)).toEqual(['solo one', 'solo two']);
     expect(named['other'].transcript.map((l) => l.text)).toEqual(['other one']);
+  });
+
+  it('reads past a null record in a hand-edited row', () => {
+    const records = [null, 3, recordOf({ type: 'assistant', uuid: 'ok', timestamp: '2026-08-27T15:20:00.000Z', message: { content: [{ type: 'text', text: 'still here' }] } })];
+    const config: TeamConfig = {
+      name: 'session-null',
+      createdAt: 0,
+      leadAgentId: 'lead-1',
+      leadSessionId: 'lead-1',
+      members: [{ agentId: 'lead-1', name: 'solo', joinedAt: 0, tmuxPaneId: '', subscriptions: [] }],
+    };
+    const log: StoredEvent[] = [
+      { seq: 1, ts: 0, kind: 'roster', payload: { config, sidecars: [] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } },
+    ];
+    const solo = project(log, false).agents.find((a) => a.name === 'solo')!;
+    expect(solo.transcript.map((l) => l.text)).toEqual(['still here']);
+    expect(transcriptHistory(log, 'solo').map((l) => l.text)).toEqual(['still here']);
+    expect(transcriptLineText(log, 'solo', 'ok#0')).toBe('still here');
   });
 
   // The 200 KB guard above uses one 74-char synthetic line per record, so it
@@ -321,7 +370,7 @@ describe('project', () => {
           ? oversized(`agent-0-outlier`, 21_071)
           : oversized(`agent-${i}-line-${j}`, LENGTHS[j % LENGTHS.length]),
       );
-      log.push({ seq: ++seq, ts: 0, kind: 'transcript', agent: `agent-${i}`, payload: { agent: `agent-${i}`, records } });
+      log.push({ seq: ++seq, ts: 0, kind: 'transcript', agent: `agent-${i}`, payload: { agent: `agent-${i}`, records: records.map(recordOf) } });
     }
     const projected = project(log, false);
     for (const a of projected.agents) {
@@ -505,7 +554,7 @@ describe('project', () => {
 
   const soloLog = (records: TranscriptRecord[]): StoredEvent[] => [
     { seq: 1, ts: 0, kind: 'roster', payload: { config: soloConfig('session-solo'), sidecars: [] } },
-    { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } },
+    { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } },
   ];
 
   // Every record is unique to this call, so the memo inside project() is cold
@@ -580,8 +629,8 @@ describe('project', () => {
     const record = editRecord('shared');
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config: twoMemberConfig, sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'first', payload: { agent: 'first', records: [record] } },
-      { seq: 3, ts: 0, kind: 'transcript', agent: 'second', payload: { agent: 'second', records: [record] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'first', payload: { agent: 'first', records: [record].map(recordOf) } },
+      { seq: 3, ts: 0, kind: 'transcript', agent: 'second', payload: { agent: 'second', records: [record].map(recordOf) } },
     ];
     const agents = project(log, false).agents;
     expect(agents.find((a) => a.name === 'first')!.transcript[0].diff?.agent).toBe('first');
@@ -592,7 +641,7 @@ describe('project', () => {
     const record = editRecord('shared-2');
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config: twoMemberConfig, sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'first', payload: { agent: 'first', records: [record] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'first', payload: { agent: 'first', records: [record].map(recordOf) } },
     ];
     derivations.lines = 0;
     project(log, false);
@@ -601,7 +650,7 @@ describe('project', () => {
     project(log, false); // same (record, agent) pair — the 53ms-of-56ms property
     expect(derivations.lines).toBe(1);
 
-    log.push({ seq: 3, ts: 0, kind: 'transcript', agent: 'second', payload: { agent: 'second', records: [record] } });
+    log.push({ seq: 3, ts: 0, kind: 'transcript', agent: 'second', payload: { agent: 'second', records: [record].map(recordOf) } });
     project(log, false); // same record, a genuinely new agent — one more derivation, not zero
     expect(derivations.lines).toBe(2);
   });
@@ -690,14 +739,14 @@ describe('departed status', () => {
         ts: 0,
         kind: 'transcript',
         agent: 'lead',
-        payload: { agent: 'lead', records: [recordAt('lead', base + AGENT_STALE_MS + 60_000)] },
+        payload: { agent: 'lead', records: [recordAt('lead', base + AGENT_STALE_MS + 60_000)].map(recordOf) },
       },
       {
         seq: 3,
         ts: 0,
         kind: 'transcript',
         agent: 'straggler',
-        payload: { agent: 'straggler', records: [recordAt('straggler', base)] },
+        payload: { agent: 'straggler', records: [recordAt('straggler', base)].map(recordOf) },
       },
     ];
 
@@ -735,7 +784,7 @@ describe('staleness on a one-agent team', () => {
       ts: 0,
       kind: 'transcript',
       agent: 'lead',
-      payload: { agent: 'lead', records: [at(recordTs)], mtimeMs },
+      payload: { agent: 'lead', records: [at(recordTs)].map(recordOf), mtimeMs },
     },
   ];
   const statusAt = (log: StoredEvent[], now: number) =>
@@ -831,7 +880,7 @@ describe('bounded transcript history', () => {
   it('takes cost and tokens from a totals snapshot instead of walking the records', () => {
     const records = historyOf('solo', 6);
     const walked = project(
-      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } }],
+      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } }],
       false,
     );
     expect(walked.agents[0].costUsd).toBeGreaterThan(0);
@@ -844,7 +893,7 @@ describe('bounded transcript history', () => {
           ts: 0,
           kind: 'transcript',
           agent: 'solo',
-          payload: { agent: 'solo', records, totals: { costUsd: 12.5, tokens: 777 } },
+          payload: { agent: 'solo', records: records.map(recordOf), totals: { costUsd: 12.5, tokens: 777 } },
         },
       ],
       false,
@@ -873,14 +922,14 @@ describe('bounded transcript history', () => {
           ts: 0,
           kind: 'transcript',
           agent: 'solo',
-          payload: { agent: 'solo', records: records.slice(0, 2), totals: { costUsd: 1.25, tokens: 100 } },
+          payload: { agent: 'solo', records: records.slice(0, 2).map(recordOf), totals: { costUsd: 1.25, tokens: 100 } },
         },
         {
           seq: 3,
           ts: 0,
           kind: 'transcript',
           agent: 'solo',
-          payload: { agent: 'solo', records: records.slice(2), totals: { costUsd: 3, tokens: 260 } },
+          payload: { agent: 'solo', records: records.slice(2).map(recordOf), totals: { costUsd: 3, tokens: 260 } },
         },
       ],
       false,
@@ -892,7 +941,7 @@ describe('bounded transcript history', () => {
   it('still computes cost from the records when no snapshot rides along', () => {
     const records = historyOf('solo', 6);
     const state = project(
-      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } }],
+      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } }],
       false,
     );
     expect(state.agents[0].costUsd).toBeGreaterThan(0);
@@ -912,7 +961,7 @@ describe('bounded transcript history', () => {
           ts: 0,
           kind: 'transcript',
           agent: 'solo',
-          payload: { agent: 'solo', records, totals: { costUsd: 12.5, tokens: 777, split } },
+          payload: { agent: 'solo', records: records.map(recordOf), totals: { costUsd: 12.5, tokens: 777, split } },
         },
       ],
       false,
@@ -923,10 +972,10 @@ describe('bounded transcript history', () => {
   it('still computes the token split from the records when no snapshot rides along', () => {
     const records = historyOf('solo', 6);
     const state = project(
-      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } }],
+      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } }],
       false,
     );
-    const truth = splitTok(dedupeUsage(usageRecordsOf(records)));
+    const truth = splitTok(dedupeUsage(usageRecordsOf(records.map(recordOf))));
     expect(state.agents[0].tokenSplit).toEqual(truth);
   });
 
@@ -947,7 +996,7 @@ describe('bounded transcript history', () => {
           agent: 'probe',
           payload: {
             agent: 'probe',
-            records: recs.slice(i, i + 100),
+            records: recs.slice(i, i + 100).map(recordOf),
             ...(fromStart && i === 0 ? { fromStart: true } : {}),
           },
         });
@@ -955,7 +1004,7 @@ describe('bounded transcript history', () => {
       return out;
     };
     const truth = project(
-      [rosterFor(['probe']), { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records } }],
+      [rosterFor(['probe']), { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records: records.map(recordOf) } }],
       false,
     ).agents[0];
 
@@ -977,19 +1026,19 @@ describe('bounded transcript history', () => {
     const state = project(
       [
         rosterFor(['probe']),
-        { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records } },
+        { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records: records.map(recordOf) } },
         {
           seq: 3,
           ts: 0,
           kind: 'transcript',
           agent: 'probe',
-          payload: { agent: 'probe', records, fromStart: true },
+          payload: { agent: 'probe', records: records.map(recordOf), fromStart: true },
         },
       ],
       false,
     );
     const once = project(
-      [rosterFor(['probe']), { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records } }],
+      [rosterFor(['probe']), { seq: 2, ts: 0, kind: 'transcript', agent: 'probe', payload: { agent: 'probe', records: records.map(recordOf) } }],
       false,
     ).agents[0];
     expect(state.agents[0].transcript).toEqual(once.transcript);
@@ -1004,18 +1053,18 @@ describe('bounded transcript history', () => {
   it('under-reports a snapshot-less bounded log only until the next drain', () => {
     const records = historyOf('solo', 400);
     const truth = project(
-      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records } }],
+      [rosterFor(['solo']), { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.map(recordOf) } }],
       false,
     );
 
     const bounded: StoredEvent[] = [
       rosterFor(['solo']),
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.slice(-100) } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'solo', payload: { agent: 'solo', records: records.slice(-100).map(recordOf) } },
     ];
     const stale = project(bounded, false);
     expect(stale.totalCostUsd).toBeLessThan(truth.totalCostUsd);
 
-    const usage = dedupeUsage(usageRecordsOf(records));
+    const usage = dedupeUsage(usageRecordsOf(records.map(recordOf)));
     bounded.push({
       seq: 3,
       ts: 0,
@@ -1023,7 +1072,7 @@ describe('bounded transcript history', () => {
       agent: 'solo',
       payload: {
         agent: 'solo',
-        records,
+        records: records.map(recordOf),
         fromStart: true,
         totals: { costUsd: totalCost(usage), tokens: tokensOf(usage) },
       },
@@ -1045,12 +1094,12 @@ describe('bounded transcript history', () => {
     const unbounded: StoredEvent[] = [roster];
     let seq = 1;
     for (const [agent, records] of perAgent) {
-      unbounded.push({ seq: ++seq, ts: 0, kind: 'transcript', agent, payload: { agent, records } });
+      unbounded.push({ seq: ++seq, ts: 0, kind: 'transcript', agent, payload: { agent, records: records.map(recordOf) } });
     }
 
     const bounded: StoredEvent[] = [roster];
     for (const [agent, records] of perAgent) {
-      const usage = dedupeUsage(usageRecordsOf(records));
+      const usage = dedupeUsage(usageRecordsOf(records.map(recordOf)));
       const totals = { costUsd: totalCost(usage), tokens: tokensOf(usage) };
       const kept = records.slice(-TRANSCRIPT_RECORDS_PER_AGENT);
       for (let i = 0; i < kept.length; i += 200) {
@@ -1060,7 +1109,7 @@ describe('bounded transcript history', () => {
           ts: 0,
           kind: 'transcript',
           agent,
-          payload: { agent, records: kept.slice(i, i + 200), ...(last ? { totals } : {}) },
+          payload: { agent, records: kept.slice(i, i + 200).map(recordOf), ...(last ? { totals } : {}) },
         });
       }
     }
@@ -1183,7 +1232,7 @@ describe('task blocking', () => {
   it('keeps an actively-working owner off the blocked roster, even when they also own a blocked task', () => {
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config: configWith(['worker']), sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'worker', payload: { agent: 'worker', records: [activity('worker')] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'worker', payload: { agent: 'worker', records: [activity('worker')].map(recordOf) } },
       taskEvent(3, { id: '1' }),
       // The task the owner is actually working right now.
       taskEvent(4, { id: '2', owner: 'worker', status: 'in_progress' }),
@@ -1198,7 +1247,7 @@ describe('task blocking', () => {
   it('still shows a genuinely stuck owner as blocked when nothing they own is in progress', () => {
     const log: StoredEvent[] = [
       { seq: 1, ts: 0, kind: 'roster', payload: { config: configWith(['worker']), sidecars: [] } },
-      { seq: 2, ts: 0, kind: 'transcript', agent: 'worker', payload: { agent: 'worker', records: [activity('worker')] } },
+      { seq: 2, ts: 0, kind: 'transcript', agent: 'worker', payload: { agent: 'worker', records: [activity('worker')].map(recordOf) } },
       taskEvent(3, { id: '1' }),
       taskEvent(4, { id: '2', owner: 'worker', blockedBy: ['1'] }),
     ];
@@ -1262,7 +1311,7 @@ describe('transcriptHistory', () => {
     }));
 
   const log = (records: TranscriptRecord[], agent = 'solo'): StoredEvent[] => [
-    { seq: 1, ts: 0, kind: 'transcript', agent, payload: { agent, records } },
+    { seq: 1, ts: 0, kind: 'transcript', agent, payload: { agent, records: records.map(recordOf) } },
   ];
 
   // The whole point: the live frame is capped so it stays small, and this is
@@ -1301,7 +1350,7 @@ describe('transcriptHistory', () => {
       ...log(recs(1, 4)),
       {
         seq: 2, ts: 0, kind: 'transcript', agent: 'solo',
-        payload: { agent: 'solo', fromStart: true, records: recs(50, 52) },
+        payload: { agent: 'solo', fromStart: true, records: recs(50, 52).map(recordOf) },
       },
     ];
     expect(transcriptHistory(events, 'solo').map((l) => l.text)).toEqual(['line 50', 'line 51']);
@@ -1318,7 +1367,7 @@ describe('transcriptLineText', () => {
     message: { content: texts.map((text) => ({ type: 'text', text })) },
   });
   const log = (records: TranscriptRecord[], agent = 'solo'): StoredEvent[] => [
-    { seq: 1, ts: 0, kind: 'transcript', agent, payload: { agent, records } },
+    { seq: 1, ts: 0, kind: 'transcript', agent, payload: { agent, records: records.map(recordOf) } },
   ];
 
   it('returns the text the projected line was cut from', () => {
@@ -1386,7 +1435,7 @@ describe('config-less session', () => {
         ts: 0,
         kind: 'transcript',
         agent: tree.parent.agent,
-        payload: { agent: tree.parent.agent, records: tree.parent.records },
+        payload: { agent: tree.parent.agent, records: tree.parent.records.map(recordOf) },
       },
     ];
     let seq = 2;
@@ -1434,7 +1483,7 @@ describe('config-less session', () => {
       ts: 0,
       kind: 'transcript',
       agent: tree.parent.agent,
-      payload: { agent: tree.parent.agent, records: tree.parent.records.slice(-1) },
+      payload: { agent: tree.parent.agent, records: tree.parent.records.slice(-1).map(recordOf) },
     });
     events.push(digestOf(scout, priced, 21));
     const state = project(events, false);
@@ -1482,10 +1531,10 @@ it('starts a config-less session from its own first record, not the epoch', () =
         agent: 'solo-lead',
         payload: {
           agent: 'solo-lead',
-          records: [
+          records: ([
             { type: 'user', uuid: 'u1', timestamp: '2026-09-03T17:00:00.000Z' },
             { type: 'assistant', uuid: 'u2', timestamp: '2026-09-03T17:05:00.000Z' },
-          ] as TranscriptRecord[],
+          ] as TranscriptRecord[]).map(recordOf),
         },
       } as StoredEvent,
     ],
@@ -1515,12 +1564,12 @@ it('counts turns and dates the current one from the last prompt', () => {
         agent: 'solo',
         payload: {
           agent: 'solo',
-          records: [
+          records: ([
             rec('a', '2026-08-26T10:00:00.000Z', 'first prompt, days ago'),
             rec('b', '2026-08-26T10:00:05.000Z', [{ type: 'text', text: 'reply' }], 'assistant'),
             rec('c', '2026-09-03T17:00:00.000Z', 'second prompt'),
             rec('d', '2026-09-03T17:00:01.000Z', [{ type: 'tool_result', content: 'out' }]),
-          ] as TranscriptRecord[],
+          ] as TranscriptRecord[]).map(recordOf),
         },
       } as StoredEvent,
     ],
@@ -1575,7 +1624,7 @@ describe('the lead turning idle on Stop', () => {
     ts: 0,
     kind: 'transcript',
     agent: 'team-lead',
-    payload: { agent: 'team-lead', records },
+    payload: { agent: 'team-lead', records: records.map(recordOf) },
   });
   const hook = (seq: number, ts: number, event: string, agent = 'team-lead'): StoredEvent => ({
     seq,

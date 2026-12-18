@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import catalog from './catalog.json';
 import { RATES, addSplits, rateOf, splitByModel, splitTok, usdCost, type TokenSplit } from './cost';
+import { tokensOfUsage, type ClaudeUsage } from './providers/claude';
 import { totalCost, type UsageRecord } from './usage';
 
 interface FixtureRecord {
   agent: string;
   id: string;
   model: string;
-  usage: UsageRecord['usage'];
+  usage: ClaudeUsage;
 }
 
 const fixture = JSON.parse(
@@ -18,15 +19,15 @@ const fixture = JSON.parse(
 const records = (needle: string): UsageRecord[] =>
   fixture
     .filter((r) => r.agent.includes(needle))
-    .map((r) => ({ messageId: r.id, model: r.model, usage: r.usage }));
+    .map((r) => ({ messageId: r.id, model: r.model, tokens: tokensOfUsage(r.usage) }));
 
 const all = (): UsageRecord[] =>
-  fixture.map((r) => ({ messageId: r.id, model: r.model, usage: r.usage }));
+  fixture.map((r) => ({ messageId: r.id, model: r.model, tokens: tokensOfUsage(r.usage) }));
 
-const record = (model: string, usage: UsageRecord['usage'], id = 'msg_1'): UsageRecord => ({
+const record = (model: string, usage: ClaudeUsage, id = 'msg_1'): UsageRecord => ({
   messageId: id,
   model,
-  usage,
+  tokens: tokensOfUsage(usage),
 });
 
 const empty: TokenSplit = { in: 0, out: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0 };

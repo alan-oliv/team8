@@ -1333,6 +1333,7 @@ export async function main(argv: string[]): Promise<number> {
     teams: teamsRoot,
     tasks: path.join(cli.claudeHome, 'tasks'),
     sessions: sessionsRoot,
+    statusLines: path.join(cli.claudeHome, 'session-deck', 'status'),
   };
   const startIngest = (
     gen: number,

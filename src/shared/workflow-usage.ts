@@ -1,8 +1,8 @@
 import type { WorkflowAgent, WorkflowBurn, WorkflowUsage } from './domain';
 import { WORKFLOW_BURN_SAMPLES } from './domain';
 import { addSplits, splitTok, type TokenSplit } from './cost';
-import type { TranscriptRecord } from './transcript';
-import type { Usage, UsageRecord } from './usage';
+import type { SessionRecord, Tokens } from './record';
+import type { UsageRecord } from './usage';
 
 /**
  * What a workflow run actually spent, read from its agents' own transcripts at
@@ -12,9 +12,9 @@ import type { Usage, UsageRecord } from './usage';
  * is final context occupancy and understates real traffic by 8-60x — measured
  * across 19 runs and 139 agent transcripts on the capture machine, with cache
  * reads at 62-98% of the total and the snapshot carrying none of them. The
- * transcripts carry a per-line `timestamp`, a per-line `model` and the full
- * `message.usage`, and they are appended WHILE THE RUN IS GOING, so this is a
- * live source rather than a terminal one. See CONSOLE-NOTES.md §24.
+ * transcripts carry a per-line `timestamp`, a per-line `model` and the
+ * record's model call, and they are appended WHILE THE RUN IS GOING, so this is
+ * a live source rather than a terminal one. See CONSOLE-NOTES.md §24.
  *
  * The scope rule is untouched: a workflow agent is still not a team member and
  * still never enters `members[]` or the roster. Reading what it spent is a
@@ -34,7 +34,7 @@ import type { Usage, UsageRecord } from './usage';
 interface Turn {
   ts: number;
   model: string;
-  usage: Usage;
+  tokens: Tokens;
 }
 
 /**
@@ -63,13 +63,13 @@ export function workflowAgentIdOf(basename: string): string | null {
  * Folds one drain of one agent's transcript into its run.
  *
  * Chunk-order independent: every turn is keyed by its message id and the
- * highest `output_tokens` wins, so reading a file whole and reading it a record
+ * highest output count wins, so reading a file whole and reading it a record
  * at a time agree, and the 5s sweep re-reading a file bills nothing twice.
  */
 export function foldWorkflowAgentRecords(
   fold: WorkflowUsageFold,
   agentId: string,
-  records: readonly TranscriptRecord[],
+  records: readonly SessionRecord[],
 ): void {
   let turns = fold.agents.get(agentId);
   if (!turns) {
@@ -77,22 +77,20 @@ export function foldWorkflowAgentRecords(
     fold.agents.set(agentId, turns);
   }
   for (const rec of records) {
-    if (rec.type !== 'assistant' || rec.isApiErrorMessage === true) continue;
-    const usage = rec.message?.usage;
-    if (!usage) continue;
-    const ts = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
-    if (Number.isNaN(ts)) continue;
-    const messageId = rec.message?.id ?? rec.uuid ?? '';
+    if (rec.role !== 'assistant' || rec.flags?.apiError || !rec.call) continue;
+    if (rec.ts === undefined) continue;
+    const messageId = rec.call.id;
     if (!messageId) continue;
+    const tokens = rec.call.tokens;
     const best = turns.get(messageId);
     // A streamed message is written several times with a growing output count.
-    if (best && best.usage.output_tokens >= (usage.output_tokens ?? 0)) continue;
-    turns.set(messageId, { ts, model: rec.message?.model ?? '', usage });
+    if (best && best.tokens.output >= tokens.output) continue;
+    turns.set(messageId, { ts: rec.ts, model: rec.model ?? '', tokens });
   }
 }
 
 const recordsOf = (turns: Map<string, Turn>): UsageRecord[] =>
-  [...turns].map(([messageId, t]) => ({ messageId, model: t.model, usage: t.usage }));
+  [...turns].map(([messageId, t]) => ({ messageId, model: t.model, tokens: t.tokens }));
 
 const TOTAL = (split: TokenSplit): number =>
   split.in + split.out + split.cacheWrite + split.cacheRead;
@@ -127,7 +125,7 @@ export function burnOf(turns: readonly Turn[]): WorkflowBurn {
   const perBucket = new Array<number>(buckets).fill(0);
   for (const turn of sorted) {
     const at = Math.min(buckets - 1, Math.floor((turn.ts - startedAt) / stepMs));
-    perBucket[at] += TOTAL(splitTok([{ messageId: '', model: turn.model, usage: turn.usage }]));
+    perBucket[at] += TOTAL(splitTok([{ messageId: '', model: turn.model, tokens: turn.tokens }]));
   }
   const cumulative: number[] = [];
   let running = 0;

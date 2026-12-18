@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { parseLine } from '../../shared/transcript';
+import { parseLine } from '../../shared/providers/claude';
 import { readTrace, type AgentTrace, type Role } from './trace';
 
 export interface SessionFiles { sessionId: string; lead: string; agents: Array<{ name: string; role: Role; path: string }> }

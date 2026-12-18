@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } f
 import os from 'node:os';
 import path from 'node:path';
 import type { StoredEvent } from './store';
-import { createPlanReader, parsePlan, planPathOf, sectionOf } from './plan';
+import { recordOf, type ClaudeLine } from '../shared/providers/claude';
+import { createPlanReader, parsePlan, planPathOf, planWriteOf, sectionOf } from './plan';
 
 const PLAN = `# Thing Implementation Plan
 
@@ -39,14 +40,16 @@ function toolCall(agent: string, name: string, filePath: string, seq: number): S
     payload: {
       agent,
       records: [
-        {
+        recordOf({
           type: 'assistant',
           uuid: `rec-${seq}`,
           message: {
             role: 'assistant',
-            content: [{ type: 'tool_use', id: `toolu_${seq}`, name, input: { file_path: filePath } }],
+            content: [
+              { type: 'tool_use', id: `toolu_${seq}`, name, input: { file_path: filePath, old_string: '', new_string: '', content: '' } },
+            ],
           },
-        },
+        } as ClaudeLine),
       ],
     },
   };
@@ -110,6 +113,22 @@ describe('planPathOf', () => {
       toolCall('team-lead', 'Write', '/r/docs/team8/plans/old/x.md', 4),
     ];
     expect(planPathOf(events, 'team-lead')).toBeUndefined();
+  });
+
+  it('reads past a malformed record in a hand-edited row', () => {
+    const event = toolCall('team-lead', 'Write', '/r/docs/team8/plans/a.md', 1);
+    const payload = event.payload as { records: unknown[] };
+    payload.records = [null, 3, ...payload.records];
+    expect(planPathOf([event], 'team-lead')).toBe('/r/docs/team8/plans/a.md');
+  });
+
+  it('does not take an Edit that carries only a file path as the plan write', () => {
+    const rec = recordOf({
+      type: 'assistant',
+      uuid: 'r1',
+      message: { content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/r/docs/team8/plans/a.md' } }] },
+    } as ClaudeLine);
+    expect(planWriteOf(rec)).toBeUndefined();
   });
 });
 
