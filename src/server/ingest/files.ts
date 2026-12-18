@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, openSync, readSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { watchAppendOnly, type TailState } from '../watch/tail';
 export type { TailState };
@@ -10,9 +10,11 @@ import {
   emptySubagentFold,
   foldSubagentRecords,
   type SubagentFold,
+  type SubagentMeta,
 } from '../../shared/subagents';
 import { createWorkflowUsageIngest, workflowAgentClaimOf } from './workflow-agents';
 import { createReader, type RecordReader } from '../../shared/providers/claude';
+import { agentNameOf, createReader as createCodexReader, metaOf } from '../../shared/providers/codex';
 import type { SessionRecord } from '../../shared/record';
 import { tokensOf, totalCost, usageRecordsOf, type UsageRecord } from '../../shared/usage';
 import { splitTok } from '../../shared/cost';
@@ -119,6 +121,12 @@ export interface IngestConfig {
    * already counted, or its first snapshot would drop the earlier spend.
    */
   usage?: UsageLedger;
+  /**
+   * The followed session is a Codex one: `rollout` is its lead's file and the
+   * subagents are the rollouts under `sessionsRoot` that name `sessionId` as
+   * their parent. Unset, no Codex file is read.
+   */
+  codex?: { sessionsRoot: string; sessionId: string; rollout: string };
 }
 
 /** Per transcript file, the best usage record seen for each message id. */
@@ -355,6 +363,39 @@ async function readHeadLines(file: string): Promise<string[]> {
   }
 }
 
+/** `readHeadLines` for a caller that cannot await: the reader of a file being resumed. */
+function readHeadLinesSync(file: string): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(HEAD_BYTES);
+    const bytesRead = readSync(fd, buf, 0, HEAD_BYTES, 0);
+    const lines = buf.subarray(0, bytesRead).toString('utf8').split('\n');
+    if (bytesRead === HEAD_BYTES) lines.pop();
+    return lines;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The day folders a session that started in `rollout`'s folder can have written a subagent into: its own through today's. */
+export function codexDayDirs(sessionsRoot: string, rollout: string, now: Date): string[] {
+  const m = /(\d{4})[/\\](\d{2})[/\\](\d{2})$/.exec(path.dirname(rollout));
+  if (!m) return [path.dirname(rollout)];
+  const dirs: string[] = [];
+  const day = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  // A day past local "today" in UTC costs one readdir of a folder that is not there.
+  const end = now.getTime() + 24 * 3600_000;
+  for (let i = 0; i < 400 && day.getTime() <= end; i++) {
+    const p = (n: number) => String(n).padStart(2, '0');
+    dirs.push(path.join(sessionsRoot, String(day.getUTCFullYear()), p(day.getUTCMonth() + 1), p(day.getUTCDate())));
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  return dirs;
+}
+
 /**
  * Whose session a session-root transcript is, by its own account. With
  * `teammateMode: "tmux"` every teammate is its own `claude` process, so its
@@ -421,7 +462,12 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   // such a file gets a claim at all, since its path carries no name. Filled
   // by growForkChain, which already reads every sibling's head.
   const tmuxTranscripts = new Map<string, string>();
+  const codex = config.codex;
+  const isCodexFile = (file: string): boolean =>
+    codex !== undefined && !path.relative(codex.sessionsRoot, file).startsWith('..');
   const claimOf = (file: string): TranscriptClaim | null => {
+    if (codex && file === codex.rollout) return { agent: leadName, scoped: true };
+    if (isCodexFile(file)) return null;
     const mate = tmuxTranscripts.get(file);
     return mate ? { agent: mate, scoped: true } : claimOfTranscript(file, chain, leadName);
   };
@@ -442,7 +488,10 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
   // dispatched from inside our own session. NOT teammates — they own no roster
   // row and no share of the team's spend — but their trees are what the Task
   // rows and the trace view read. Keyed by the transcript file, like `sidecars`.
-  const subagentOf = new Map<string, { toolUseId: string; agentId: string; meta: Sidecar }>();
+  // `meta` is what appendSubagent reads: a Codex subagent has no sidecar, only a name.
+  const subagentOf = new Map<string, { toolUseId: string; agentId: string; meta: SubagentMeta }>();
+  // Codex: subagent thread id -> the lead's spawn call, read off the lead's own records.
+  const codexSpawns = new Map<string, string>();
   const subagentFolds = new Map<string, SubagentFold>();
   // What a workflow run actually spent, read from its agents' own transcripts.
   // Scoped on the same session chain as the run's journal and snapshot, but at
@@ -529,7 +578,9 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     if (fromStart) readers.delete(file);
     let reader = readers.get(file);
     if (!reader) {
-      reader = createReader();
+      // A Codex reader carries state from the file's first lines; one made for a
+      // read that starts past them is primed from the head.
+      reader = isCodexFile(file) ? createCodexReader(fromStart ? [] : readHeadLinesSync(file)) : createReader();
       readers.set(file, reader);
     }
     return reader.read(lines);
@@ -739,11 +790,54 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     // `deferred` — put them back, or the pump below starts past them and the
     // digest stays empty. Same per-file chain as the pump, so the reset lands
     // first.
-    if (deferred.delete(transcript)) void transcripts.forget(transcript);
+    if (deferred.delete(transcript)) void tailOf(transcript).forget(transcript);
     // The sweep records a file's mtime whether or not it read it, so a subagent
     // that had already finished when its sidecar was judged would never be
     // offered again — asking for it here is the only thing that reads it.
-    void transcripts.pump(transcript);
+    void tailOf(transcript).pump(transcript);
+  };
+
+  // Rollouts whose first line proved them not this session's, so they are opened once.
+  const codexForeign = new Set<string>();
+  const adoptCodexSubagents = async (): Promise<string[]> => {
+    if (!codex) return [];
+    const adopted: string[] = [];
+    for (const dir of codexDayDirs(codex.sessionsRoot, codex.rollout, new Date())) {
+      let names: string[];
+      try {
+        names = await fs.readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (!name.endsWith('.jsonl') || file === codex.rollout || codexForeign.has(file)) continue;
+        if (subagentOf.has(file)) {
+          adopted.push(file);
+          continue;
+        }
+        let head: string[];
+        try {
+          head = await readHeadLines(file);
+        } catch {
+          continue; // vanished between the listing and this read
+        }
+        const meta = metaOf(head[0] ?? '');
+        if (!meta) continue; // first line still being written
+        if (meta.parent !== codex.sessionId) {
+          codexForeign.add(file);
+          continue;
+        }
+        const toolUseId = codexSpawns.get(meta.id);
+        if (!toolUseId) continue; // the lead's spawn line has not been read yet
+        subagentOf.set(file, { toolUseId, agentId: meta.id, meta: { name: agentNameOf(meta) } });
+        // The Codex watcher reads and drops a rollout it has not adopted yet, so its offset may be past
+        // bytes nothing stored: read it whole.
+        await tailOf(file).forget(file);
+        adopted.push(file);
+      }
+    }
+    return adopted;
   };
 
   const handleSubagentLines = (transcript: string, lines: string[], fromStart: boolean) => {
@@ -788,6 +882,13 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     notePath(agent, file);
     const records = readRecords(file, lines, fromStart);
     if (records.length === 0) return;
+    if (codex && file === codex.rollout) {
+      for (const rec of records) {
+        for (const part of rec.parts) {
+          if (part.kind === 'toolResult' && part.spawn?.agentId) codexSpawns.set(part.spawn.agentId, part.callId);
+        }
+      }
+    }
     noteUsage(file, agent, records);
 
     // ADMISSION IS PER FILE. Records enter the store when a sidecar under our
@@ -1149,13 +1250,26 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     );
   }, config.tails);
 
+  const codexTranscripts = codex
+    ? watchAppendOnly(codex.sessionsRoot, (file, lines, fromStart, mtimeMs) => {
+        // Every Codex session on the machine writes under this root; only this session's files are read.
+        if (file !== codex.rollout && !subagentOf.has(file)) return;
+        try {
+          handleLines(file, lines, fromStart, mtimeMs);
+        } catch (err) {
+          logError(`ingest ${file}`, err);
+        }
+      }, config.tails)
+    : undefined;
+  const tailOf = (file: string) => (codexTranscripts && isCodexFile(file) ? codexTranscripts : transcripts);
+
   const sweepTranscript = async (file: string) => {
     if (isWorkflowPath(file)) {
       await handleWorkflowFile(file);
       return;
     }
     if (subagentOf.has(file) || workflowAgentClaimOf(file)) {
-      await transcripts.pump(file);
+      await tailOf(file).pump(file);
       return;
     }
     const claim = claimOf(file);
@@ -1165,18 +1279,18 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     // and those lines were dropped after their bytes were counted. This is the
     // first pass that can place the file, so put the whole thing back. Once
     // only: `delete` clears the note, and a re-read costs one file.
-    if (deferred.delete(file)) await transcripts.forget(file);
-    await transcripts.pump(file);
+    if (deferred.delete(file)) await tailOf(file).forget(file);
+    await tailOf(file).pump(file);
   };
 
   const drainAgent = async (agent: string): Promise<void> => {
-    for (const file of transcriptPaths.get(agent) ?? []) await transcripts.pump(file);
+    for (const file of transcriptPaths.get(agent) ?? []) await tailOf(file).pump(file);
   };
 
   const pollTails = async (): Promise<void> => {
     const files = new Set<string>();
     for (const set of transcriptPaths.values()) for (const file of set) files.add(file);
-    await Promise.all([...files].map((file) => transcripts.pump(file)));
+    await Promise.all([...files].map((file) => tailOf(file).pump(file)));
   };
 
   /**
@@ -1192,8 +1306,8 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     tmuxTranscripts.set(file, agent);
     disowned.delete(file);
     own(agent, file);
-    if (deferred.delete(file)) await transcripts.forget(file);
-    await transcripts.pump(file);
+    if (deferred.delete(file)) await tailOf(file).forget(file);
+    await tailOf(file).pump(file);
   };
 
   /**
@@ -1292,10 +1406,18 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
         await sweepTranscript(drain.file);
       }
     }
+    if (codex && !closed) {
+      await sweepTranscript(codex.rollout);
+      for (const file of await adoptCodexSubagents()) {
+        if (closed) return;
+        await tailOf(file).pump(file);
+      }
+    }
   };
 
   const watchers = [
     transcripts,
+    ...(codexTranscripts ? [codexTranscripts] : []),
     watchJsonTree(paths.projects, (file) => {
       // Routed here as well as in the sweep, and not only for latency: `settle`
       // records the file's mtime, so a snapshot the live watcher saw first
@@ -1351,7 +1473,12 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       if (timer) clearInterval(timer);
       if (poll) clearInterval(poll);
       // Taken before the watchers close: `transcripts` is one of them.
+      // Both watchers were seeded with every carried tail; each is the truth only for its own files.
       const tails = transcripts.states();
+      if (codexTranscripts) {
+        for (const f of [...tails.keys()]) if (isCodexFile(f)) tails.delete(f);
+        for (const [f, s] of codexTranscripts.states()) if (isCodexFile(f)) tails.set(f, s);
+      }
       // Read from 0 next time: a deferred file's bytes were dropped and a
       // pending one's records die with this ingest, so neither is in the store;
       // a workflow agent's spend is folded per ingest and is not carried over,
