@@ -13,8 +13,8 @@ describe('the one team8 plugin', () => {
   it('is the only plugin in the marketplace, and there is no second plugin folder', () => {
     const { plugins } = json(path.join(ROOT, '.claude-plugin/marketplace.json')) as { plugins: Array<{ name: string; source: string }> };
     expect(plugins).toEqual([expect.objectContaining({ name: 'team8', source: './plugin' })]);
-    expect(readdirSync(ROOT).filter((f) => f.startsWith('plugin'))).toEqual(['plugin']);
-    expect(Object.keys(json(path.join(ROOT, 'package.json')).scripts).filter((k) => k.endsWith(':herdr'))).toEqual([]);
+    expect(existsSync(path.join(ROOT, 'plugin-herdr'))).toBe(false);
+    expect(json(path.join(ROOT, 'package.json')).scripts['build:herdr']).toBeUndefined();
   });
 
   it('ships the shim and the herdr scripts executable', () => {

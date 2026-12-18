@@ -317,7 +317,9 @@ describe('console-post.sh', () => {
 
   it('brings a crashed console back when nothing is listening', async () => {
     await record({ kind: 'auto' });
-    expect((await script('console-post.sh', ['5'], '{}')).code).toBe(0);
+    const out = await script('console-post.sh', ['5'], '{}');
+    expect(out.code).toBe(0);
+    expect(out.stderr).toBe('');
     expect(await waitFor(async () => (await starts()).length === 1, 3000)).toBe(true);
   });
 
