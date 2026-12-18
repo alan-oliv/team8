@@ -113,6 +113,10 @@ export function createReader(head: readonly string[] = []): RecordReader {
       const start = p.subagent_history_start_ordinal;
       historyStart = typeof start === 'number' ? start : 0;
     }
+    if (line.type === 'response_item' && (p.type === 'function_call' || p.type === 'custom_tool_call')) {
+      const callId = str(p.call_id);
+      if (p.name === 'spawn_agent' && callId) spawnCalls.add(callId);
+    }
     if (line.type === 'turn_context') model = str(p.model) ?? model;
     if (line.type === 'event_msg' && p.type === 'thread_settings_applied') {
       model = str(bag(p.thread_settings).model) ?? model;
@@ -158,7 +162,6 @@ export function createReader(head: readonly string[] = []): RecordReader {
         const tool = str(p.name) ?? 'tool';
         const input = p.type === 'function_call' ? (parse(str(p.arguments) ?? '') ?? {}) : p.input;
         const taskName = tool === 'spawn_agent' ? str(bag(input).task_name) : undefined;
-        if (tool === 'spawn_agent' && str(p.call_id)) spawnCalls.add(str(p.call_id)!);
         return said('assistant', {
           kind: 'toolCall',
           callId: str(p.call_id) ?? '',

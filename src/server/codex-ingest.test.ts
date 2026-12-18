@@ -5,6 +5,9 @@ import path from 'node:path';
 import { openStore, type Store, type StoredEvent } from './store';
 import { startFileIngest, type IngestPaths } from './ingest/files';
 import { project } from './project';
+import type { Tokens } from '../shared/record';
+import type { TeamState } from '../shared/domain';
+import { totalCost } from '../shared/usage';
 
 // A real Codex session, a lead that spawns one subagent, through the real ingest.
 
@@ -49,33 +52,69 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
-async function ingestAll(): Promise<StoredEvent[]> {
-  // fs.watch replays the setup's own writes for a moment after it starts; let them pass first.
-  await new Promise((r) => setTimeout(r, 300));
-  const ingest = startFileIngest(store, {
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const open = (carry?: Carry) =>
+  startFileIngest(store, {
     paths,
     leadSessionId: LEAD,
     sessionOnly: true,
     adoptExistingTeams: false,
     sweepIntervalMs: 0,
     codex: { sessionsRoot, sessionId: LEAD, rollout: rolloutOf('11-42-42', LEAD) },
+    ...carry,
   });
+type Carry = ReturnType<ReturnType<typeof startFileIngest>['close']>;
+
+async function ingestAll(carry?: Carry): Promise<{ events: StoredEvent[]; carry: Carry }> {
+  // fs.watch replays the setup's own writes for a moment after it starts; let them pass first.
+  await wait(300);
+  const ingest = open(carry);
+  let next: Carry;
   try {
-    await new Promise((r) => setTimeout(r, 300));
+    await wait(300);
     await ingest.sweep();
     // The subagent is adopted once the lead's spawn has been read, which is a sweep later.
     await ingest.sweep();
   } finally {
-    ingest.close();
+    next = ingest.close();
   }
-  return store.replay();
+  return { events: store.replay(), carry: next };
 }
 
 const stable = (value: unknown): string => JSON.stringify(value, null, 2).split(home).join('<home>');
 
+const usageLine = (ordinal: number, id: string, tokens: Tokens) =>
+  `${JSON.stringify({
+    timestamp: '2026-12-16T14:43:00.000Z',
+    ordinal,
+    type: 'token_usage_record',
+    payload: {
+      response_id: id,
+      usage: {
+        input_tokens: tokens.input + tokens.cacheRead,
+        cached_input_tokens: tokens.cacheRead,
+        cache_write_input_tokens: 0,
+        output_tokens: tokens.output,
+        reasoning_output_tokens: 0,
+      },
+    },
+  })}\n`;
+const textLine = (ordinal: number, role: 'user' | 'assistant', text: string) =>
+  `${JSON.stringify({
+    timestamp: '2026-12-16T15:28:00.000Z',
+    ordinal,
+    type: 'response_item',
+    payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  })}\n`;
+const EXTRA: Tokens = { input: 500, output: 70, cacheRead: 22000, cacheWrite: 0 };
+const EXTRA_2: Tokens = { input: 300, output: 40, cacheRead: 23000, cacheWrite: 0 };
+const costOfCall = (tokens: Tokens) => totalCost([{ messageId: 'x', model: 'gpt-6.1-terra', tokens }]);
+const fresh = (t: Tokens) => t.input + t.output + t.cacheWrite;
+const subagentOf = (state: TeamState) => Object.values(state.subagents ?? {}).flat()[0];
+
 describe('a Codex session through the ingest', () => {
   it('shows the lead stream, one subagent in the trace, and a cost', async () => {
-    const events = await ingestAll();
+    const { events } = await ingestAll();
     const state = project(events, false, NOW);
 
     const lead = state.agents.find((a) => a.name === 'team-lead')!;
@@ -93,6 +132,53 @@ describe('a Codex session through the ingest', () => {
     expect(new Set(transcripts.map((e) => e.agent))).toEqual(new Set(['team-lead']));
 
     await expect(stable(state)).toMatchFileSnapshot(path.join(SNAPSHOTS, 'session.json'));
+  });
+
+  it('a return to the session reads it whole again, and counts nothing twice', async () => {
+    const first = await ingestAll();
+    const before = project(first.events, false, NOW);
+    const leadBefore = before.agents.find((a) => a.name === 'team-lead')!;
+    const subBefore = subagentOf(before);
+
+    await fs.appendFile(rolloutOf('11-42-47', SUB), usageLine(36, 'resp_sub_extra', EXTRA));
+    await fs.appendFile(rolloutOf('11-42-42', LEAD), usageLine(34, 'resp_lead_extra', EXTRA_2));
+
+    const { events } = await ingestAll(first.carry);
+    const state = project(events, false, NOW);
+    const lead = state.agents.find((a) => a.name === 'team-lead')!;
+    const sub = subagentOf(state);
+
+    // Its two calls and the appended one: the re-read's copies of the two are not counted again.
+    expect(sub.tokens).toBe(subBefore.tokens! + fresh(EXTRA));
+    expect(sub.costUsd).toBeCloseTo(subBefore.costUsd! + costOfCall(EXTRA), 10);
+    expect(lead.costUsd).toBeCloseTo(leadBefore.costUsd + costOfCall(EXTRA_2), 10);
+    const ids = lead.transcript.map((l) => l.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(lead.transcript).toHaveLength(leadBefore.transcript.length);
+  });
+
+  it('reads this session\'s rollouts as they are written, and never another session\'s', async () => {
+    await wait(300);
+    const ingest = open();
+    try {
+      await wait(300);
+      // Written before the lead's spawn has been read: the watcher reaches the subagent before it is adopted.
+      await fs.appendFile(rolloutOf('11-42-47', SUB), usageLine(36, 'resp_sub_early', EXTRA));
+      await fs.appendFile(rolloutOf('12-27-26', OTHER), textLine(30, 'user', 'OTHER typed this early'));
+      await wait(500);
+      await ingest.sweep();
+      await fs.appendFile(rolloutOf('11-42-47', SUB), usageLine(37, 'resp_sub_late', EXTRA_2));
+      await fs.appendFile(rolloutOf('12-27-26', OTHER), textLine(31, 'assistant', 'OTHER said this late'));
+      await wait(500);
+      await ingest.sweep();
+    } finally {
+      ingest.close();
+    }
+    const events = store.replay();
+    expect(JSON.stringify(events)).not.toContain('OTHER');
+    const sub = subagentOf(project(events, false, NOW));
+    expect(sub).toMatchObject({ name: 'list_files', agentId: SUB });
+    expect(sub.tokens).toBe(1673 + fresh(EXTRA) + fresh(EXTRA_2));
   });
 
   it('reads no Codex file when the session it follows is not a Codex one', async () => {

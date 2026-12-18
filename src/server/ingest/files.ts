@@ -1,4 +1,4 @@
-import { promises as fs, openSync, readSync, closeSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { watchAppendOnly, type TailState } from '../watch/tail';
 export type { TailState };
@@ -363,23 +363,6 @@ async function readHeadLines(file: string): Promise<string[]> {
   }
 }
 
-/** `readHeadLines` for a caller that cannot await: the reader of a file being resumed. */
-function readHeadLinesSync(file: string): string[] {
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, 'r');
-    const buf = Buffer.alloc(HEAD_BYTES);
-    const bytesRead = readSync(fd, buf, 0, HEAD_BYTES, 0);
-    const lines = buf.subarray(0, bytesRead).toString('utf8').split('\n');
-    if (bytesRead === HEAD_BYTES) lines.pop();
-    return lines;
-  } catch {
-    return [];
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
 /** The day folders a session that started in `rollout`'s folder can have written a subagent into: its own through today's. */
 export function codexDayDirs(sessionsRoot: string, rollout: string, now: Date): string[] {
   const m = /(\d{4})[/\\](\d{2})[/\\](\d{2})$/.exec(path.dirname(rollout));
@@ -578,9 +561,8 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
     if (fromStart) readers.delete(file);
     let reader = readers.get(file);
     if (!reader) {
-      // A Codex reader carries state from the file's first lines; one made for a
-      // read that starts past them is primed from the head.
-      reader = isCodexFile(file) ? createCodexReader(fromStart ? [] : readHeadLinesSync(file)) : createReader();
+      // No Codex tail is carried, so a Codex file's first read in an ingest starts at its first line.
+      reader = isCodexFile(file) ? createCodexReader() : createReader();
       readers.set(file, reader);
     }
     return reader.read(lines);
@@ -1259,7 +1241,7 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
         } catch (err) {
           logError(`ingest ${file}`, err);
         }
-      }, config.tails)
+      })
     : undefined;
   const tailOf = (file: string) => (codexTranscripts && isCodexFile(file) ? codexTranscripts : transcripts);
 
@@ -1473,12 +1455,8 @@ export function startFileIngest(store: Store, config: IngestConfig): FileIngest 
       if (timer) clearInterval(timer);
       if (poll) clearInterval(poll);
       // Taken before the watchers close: `transcripts` is one of them.
-      // Both watchers were seeded with every carried tail; each is the truth only for its own files.
+      // No Codex tail is carried: the lead's spawn lines are what adopt its subagents, so a return re-reads them.
       const tails = transcripts.states();
-      if (codexTranscripts) {
-        for (const f of [...tails.keys()]) if (isCodexFile(f)) tails.delete(f);
-        for (const [f, s] of codexTranscripts.states()) if (isCodexFile(f)) tails.set(f, s);
-      }
       // Read from 0 next time: a deferred file's bytes were dropped and a
       // pending one's records die with this ingest, so neither is in the store;
       // a workflow agent's spend is folded per ingest and is not carried over,

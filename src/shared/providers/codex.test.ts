@@ -119,6 +119,14 @@ describe('createReader', () => {
     expect(createReader(lines.slice(0, 22)).read(lines.slice(22))).toEqual(read('subagent').slice(22));
   });
 
+  it('knows a spawn call from the head it is primed with, so its output is still not a result', () => {
+    const lines = linesOf('lead-spawn');
+    const at = lines.findIndex((l) => l.includes('"name":"spawn_agent"')) + 1;
+    const rest = createReader(lines.slice(0, at)).read(lines.slice(at));
+    expect(rest).toEqual(read('lead-spawn').slice(at));
+    expect(rest.find((r) => r.id === 'cx16')).toMatchObject({ role: 'user', parts: [] });
+  });
+
   it('gives ids that are stable across reads and unique in a file', () => {
     const ids = read('lead-patch').map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
