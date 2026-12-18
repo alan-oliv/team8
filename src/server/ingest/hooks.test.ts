@@ -866,6 +866,13 @@ describe('hooks from a Codex session', () => {
     expect(hookEvents()).toEqual([]);
   });
 
+  it('marks a hook with an agent_id as a subagent’s when it tells the registry', async () => {
+    await cx.hook(codexHook('PreToolUse', { tool_name: 'Bash', agent_id: 'sub-thread' }));
+    expect(seen.map((h) => h.subagent)).toEqual([true]);
+    await cx.hook(codexHook('PreToolUse', { tool_name: 'Bash' }));
+    expect(seen[1].subagent).toBeUndefined();
+  });
+
   it('does not tell the registry about a Claude hook', async () => {
     await cx.hook({ hook_event_name: 'PreToolUse', session_id: LEAD, transcript_path: '/home/u/.claude/projects/x/a.jsonl' });
     expect(seen).toEqual([]);

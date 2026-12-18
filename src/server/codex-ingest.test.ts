@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { readFileSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openStore, type Store, type StoredEvent } from './store';
@@ -83,12 +83,18 @@ async function ingestAll(carry?: Carry): Promise<{ events: StoredEvent[]; carry:
 
 const stable = (value: unknown): string => JSON.stringify(value, null, 2).split(home).join('<home>');
 
+const usageTemplate = readFileSync(path.join(FIXTURES, 'lead-spawn.jsonl'), 'utf8')
+  .split('\n')
+  .filter(Boolean)
+  .map((l) => JSON.parse(l) as { timestamp: string; ordinal: number; payload: { response_id?: string; usage?: Record<string, number> } })
+  .find((l) => l.payload.usage)!;
 const usageLine = (ordinal: number, id: string, tokens: Tokens) =>
   `${JSON.stringify({
+    ...usageTemplate,
     timestamp: '2026-12-16T14:43:00.000Z',
     ordinal,
-    type: 'token_usage_record',
     payload: {
+      ...usageTemplate.payload,
       response_id: id,
       usage: {
         input_tokens: tokens.input + tokens.cacheRead,

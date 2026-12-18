@@ -130,6 +130,23 @@ describe('createCodexSessions', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0].lastEvent).toBe(clock);
   });
 
+  it('lets a subagent hook only refresh a registered session, never replace its rollout', () => {
+    const sessions = make();
+    sessions.seen(hook('a', 'SessionStart', { model: 'gpt-6.1-terra' }));
+    sessions.seen(hook('a', 'UserPromptSubmit'));
+    clock += 500;
+    sessions.seen({ ...hook('a', 'SubagentStop', { cwd: '/elsewhere', model: 'other' }), transcriptPath: rollout('sub'), subagent: true });
+    expect(sessions.get('a')).toEqual({
+      id: 'a', rollout: rollout('a'), cwd: '/work/a', model: 'gpt-6.1-terra', firstSeen: 1_000_000, lastEvent: 1_000_500, busy: true,
+    });
+  });
+
+  it('does not register a session from a subagent hook', () => {
+    const sessions = make();
+    sessions.seen({ ...hook('a', 'PreToolUse'), subagent: true });
+    expect(sessions.live()).toEqual([]);
+  });
+
   it('starts empty from a missing or broken file', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, '{not json');

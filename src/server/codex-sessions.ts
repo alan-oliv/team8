@@ -34,6 +34,8 @@ export interface CodexHook {
   cwd?: string;
   model?: string;
   event: string;
+  /** Fired inside a Codex subagent: it carries the parent's session id but the subagent's own rollout. */
+  subagent?: boolean;
 }
 
 export interface CodexSessions {
@@ -103,6 +105,10 @@ export function createCodexSessions(opts: {
         return;
       }
       const prev = byId.get(hook.sessionId);
+      if (hook.subagent) {
+        if (prev) prev.lastEvent = now();
+        return;
+      }
       const next: CodexSession = {
         id: hook.sessionId,
         rollout: hook.transcriptPath,

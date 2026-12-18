@@ -204,6 +204,8 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
             cwd: str(b.cwd),
             model: str(b.model),
             event,
+            ...(str(b.agent_id) ? { subagent: true } : {}),
+            
           });
         }
         // Hooks are user-scope, so every Claude Code session on the machine posts
