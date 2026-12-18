@@ -241,13 +241,15 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
         // PostToolUse fires, but our hold never hears about it and sits stuck
         // until the auto-deny timer. Treat "the tool already completed" as
         // resolution regardless of how it got answered.
-        if (event === 'PostToolUse') {
+        // Codex shows no terminal prompt while a PermissionRequest hook is pending, and every
+        // Codex agent maps to the lead, so this would settle a subagent's hold with the lead's tool.
+        if (event === 'PostToolUse' && !codex) {
           for (const permit of permits.list()) {
             if (ownsHold(permit, agent, sid) && permit.toolName === toolName) permits.resolve(permit.id, 'allow');
           }
           const now = Date.now();
           const stalled =
-            !codex && str(b.agent_id) && !deps.readOnly && now - (remindedAt.get(agent) ?? -Infinity) >= PROGRESS_STALL_MS
+            str(b.agent_id) && !deps.readOnly && now - (remindedAt.get(agent) ?? -Infinity) >= PROGRESS_STALL_MS
               ? stalledTask(store.replay(), agent, now)
               : undefined;
           if (stalled) {

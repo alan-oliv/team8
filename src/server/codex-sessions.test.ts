@@ -39,6 +39,7 @@ describe('isCodexRollout', () => {
     expect(isCodexRollout(path.join(dir, 'claude', 'projects', 'x', 'a.jsonl'), root)).toBe(false);
     expect(isCodexRollout(`${root}-other/a.jsonl`, root)).toBe(false);
     expect(isCodexRollout(undefined, root)).toBe(false);
+    expect(isCodexRollout(path.join(root, '..x', 'a.jsonl'), root)).toBe(true);
   });
 });
 
@@ -109,6 +110,24 @@ describe('createCodexSessions', () => {
     expect(make().live().map((s) => s.id)).toEqual(['a']);
     make().seen(hook('a', 'SessionEnd'));
     expect(make().live()).toEqual([]);
+  });
+
+  it('does not load a saved row without its times', () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify([{ id: 'a', rollout: rollout('a'), cwd: '/x', firstSeen: 1, busy: false }]));
+    expect(make().live()).toEqual([]);
+  });
+
+  it('does not rewrite the file for a repeat hook inside a minute, and refreshes it after', () => {
+    const sessions = make();
+    sessions.seen(hook('a', 'SessionStart'));
+    const first = fs.readFileSync(file, 'utf8');
+    clock += 59_000;
+    sessions.seen(hook('a', 'PreToolUse'));
+    expect(fs.readFileSync(file, 'utf8')).toBe(first);
+    clock += 1_000;
+    sessions.seen(hook('a', 'PreToolUse'));
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0].lastEvent).toBe(clock);
   });
 
   it('starts empty from a missing or broken file', () => {

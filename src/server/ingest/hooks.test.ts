@@ -906,13 +906,37 @@ describe('hooks from a Codex session', () => {
     });
   });
 
-  it('never reminds a Codex session about a stalled task', async () => {
-    store.append('task', { id: '1', owner: 'team-lead', status: 'in_progress', subject: 's' } as TaskPayload, 'team-lead');
-    vi.useFakeTimers();
-    vi.setSystemTime(Date.now() + PROGRESS_STALL_MS * 2);
-    const res = await cx.hook(codexHook('PostToolUse', { tool_name: 'Bash', agent_id: 'sub-thread' }));
-    vi.useRealTimers();
-    expect(res).toEqual({ status: 200, body: {} });
+  it('keeps a Codex subagent’s held permission when the lead’s tool completes', async () => {
+    const pending = cx.hook(codexHook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' }, agent_id: 'sub-thread' }));
+    await vi.waitFor(() => expect(permits.list()).toHaveLength(1));
+    await cx.hook(codexHook('PostToolUse', { tool_name: 'Bash' }));
+    expect(permits.list()).toHaveLength(1);
+    permits.resolve(permits.list()[0].id, 'deny');
+    await pending;
+  });
+
+  it('does not settle the lead’s own held permission from its PostToolUse', async () => {
+    const pending = cx.hook(codexHook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls' } }));
+    await vi.waitFor(() => expect(permits.list()).toHaveLength(1));
+    await cx.hook(codexHook('PostToolUse', { tool_name: 'Bash' }));
+    expect(permits.list()).toHaveLength(1);
+    permits.resolve(permits.list()[0].id, 'deny');
+    await pending;
+  });
+
+  it('answers a foreign Codex session’s permission request without updatedInput too', async () => {
+    const other = createHookHandlers({
+      store, permits, leadSessionId: () => 'some-claude-session',
+      codex: { sessions: { seen: () => {}, live: () => [], get: () => undefined }, sessionsRoot },
+    });
+    const pending = other.hook(codexHook('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'ls', description: 'List files' } }));
+    await vi.waitFor(() => expect(permits.list()).toHaveLength(1));
+    expect(permits.list()[0].card?.detail).toBe('Bash — List files');
+    permits.resolve(permits.list()[0].id, 'allow', undefined, { command: 'x' });
+    expect(await pending).toEqual({
+      status: 200,
+      body: { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } },
+    });
   });
 
   it('answers Stop and SubagentStop with an empty object, which Codex needs as JSON', async () => {

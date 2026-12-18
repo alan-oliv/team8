@@ -14,7 +14,7 @@ export function codexHome(env: NodeJS.ProcessEnv = process.env): string {
 export function isCodexRollout(transcriptPath: string | undefined, sessionsRoot: string): boolean {
   if (!transcriptPath) return false;
   const rel = path.relative(sessionsRoot, transcriptPath);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 export interface CodexSession {
@@ -63,7 +63,8 @@ export function createCodexSessions(opts: {
   try {
     const saved: unknown = JSON.parse(fs.readFileSync(opts.file, 'utf8'));
     for (const s of Array.isArray(saved) ? (saved as CodexSession[]) : []) {
-      if (typeof s?.id === 'string' && typeof s.rollout === 'string') byId.set(s.id, s);
+      if (typeof s?.id === 'string' && typeof s.rollout === 'string' && typeof s.firstSeen === 'number' && typeof s.lastEvent === 'number')
+        byId.set(s.id, s);
     }
   } catch {
     // no file yet, or one a crash left half-written: start empty
