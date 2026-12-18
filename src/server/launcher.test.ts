@@ -38,6 +38,8 @@ function launch(payload: unknown, env: Record<string, string> = {}): Promise<Run
           CLAUDE_CONFIG_DIR: claudeDir,
           OCTO_NO_SPAWN: '1',
           OCTO_ROOT: path.dirname(path.dirname(LAUNCHER)),
+          HERDR_ENV: '',
+          TEAM8_TEAMMATE: '',
           ...env,
         },
       },
@@ -146,6 +148,15 @@ describe('console-launch.sh', () => {
     const until = Date.now() + 3000;
     while (Date.now() < until && !(await fs.stat(argsFile).catch(() => null))) await new Promise((r) => setTimeout(r, 50));
     expect(JSON.parse(await fs.readFile(argsFile, 'utf8'))).toEqual(['--port', port, '--session', SESSION]);
+  });
+
+  it('does nothing in herdr mode', async () => {
+    const run = await launch(
+      { hook_event_name: 'PostToolUse', session_id: SESSION, tool_name: 'Workflow' },
+      { TEAM8_TEAMMATE: 'delta@session-c96d3e91' },
+    );
+
+    expect(run).toEqual({ code: 0, stdout: '{}\n' });
   });
 
   it('stays asleep for an ordinary subagent, which carries no name', async () => {

@@ -18,6 +18,7 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # project, not this checkout.
 ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}"
 . "$(dirname "$0")/console-lib.sh"
+herdr_mode && exit 0
 
 console_up && exit 0
 

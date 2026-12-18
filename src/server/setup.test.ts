@@ -56,14 +56,15 @@ describe('hookBlock', () => {
       expect(entries.filter((e) => e.matcher === 'Workflow')).toHaveLength(carriesLauncher ? 1 : 0);
       // SessionStart carries one extra hook, console-hint.sh (console upgrades
       // and the resume note), appended to the same entry as the observation
-      // curl below.
+      // script below.
       expect(entries[0].hooks).toHaveLength(event === 'SessionStart' ? 2 : 1);
       // A command hook, not an http one: Claude Code renders an http hook's
       // connection refusal as a "<event> hook error" on EVERY tool call while
-      // the console is down. This posts through curl and exits 0 instead.
+      // the console is down. console-post.sh posts and always exits 0 instead.
       expect(entries[0].hooks[0].type).toBe('command');
-      expect(entries[0].hooks[0].command).toContain('http://127.0.0.1:4823/hook');
-      expect(entries[0].hooks[0].command).toContain('exit 0');
+      expect(entries[0].hooks[0].command).toMatch(
+        new RegExp(`^OCTO_PORT=4823 '.*console-post\\.sh' ${entries[0].hooks[0].timeout}$`),
+      );
     }
   });
 
@@ -124,9 +125,7 @@ describe('hookBlock', () => {
 
   it('honours a non-default port', () => {
     const other = hookBlock(4400);
-    expect(((other.hooks.Stop as HookEntry[])[0].hooks[0]).command).toContain(
-      'http://127.0.0.1:4400/hook',
-    );
+    expect(((other.hooks.Stop as HookEntry[])[0].hooks[0]).command).toMatch(/^OCTO_PORT=4400 /);
     expect(other.statusLine.command).toContain(':4400/statusline');
   });
 
@@ -177,16 +176,16 @@ describe("the plugin's own hooks.json", () => {
     // are command hooks too now, so masking every command would let the two
     // copies POST to different places and still pass.
     //
-    // The restarter each observation hook falls back to splits the same way and
-    // for the same reason, so its PATH is masked as well — but only the path.
-    // The curl call wrapped around it is still compared in full, so the copies
-    // still cannot drift to different ports, timeouts or routes. The SessionStart
+    // The script each observation hook runs splits the same way and for the
+    // same reason, so its PATH is masked as well — but only the path. The port
+    // and timeout around it are still compared in full, so the copies still
+    // cannot drift to different ports or timeouts. The SessionStart
     // hint script (absolute path here, ${CLAUDE_PLUGIN_ROOT} there) is the same
     // kind of legitimate difference, so it is masked the same way. So is the
     // inbox-delivery hook's own script path.
     const maskRestart = (command: string) =>
       command
-        .replace(/(['"])[^'"]*\/bin\/console-restart\.sh\1/, '<restart>')
+        .replace(/(['"])[^'"]*\/bin\/console-post\.sh\1/, '<post>')
         .replace(/(['"])[^'"]*\/bin\/console-hint\.sh\1/, '<hint>')
         .replace(/(['"])[^'"]*\/bin\/task-gate\.sh\1/, '<task-gate>')
         .replace(/(['"])[^'"]*\/bin\/agent-gate\.sh\1/, '<agent-gate>')
@@ -234,13 +233,13 @@ describe("the plugin's own hooks.json", () => {
     }
   });
 
-  it('resolves the restarter through the plugin root too', () => {
+  it('resolves the observation script through the plugin root too', () => {
     for (const event of HOOK_EVENTS) {
       const observation = shipped.hooks[event].find(
         (e) => e.matcher !== 'Agent' && e.matcher !== 'Workflow',
       );
       const command = (observation!.hooks[0] as unknown as { command: string }).command;
-      expect(command).toContain('"${CLAUDE_PLUGIN_ROOT}/bin/console-restart.sh"');
+      expect(command).toContain('"${CLAUDE_PLUGIN_ROOT}/bin/console-post.sh"');
     }
   });
 
@@ -323,26 +322,44 @@ describe("the plugin's own settings.json", () => {
   });
 });
 
-describe('a POST that finds nothing listening', () => {
-  // Staying silent about a refused connection is only half the fix: every event
-  // that lands while the console is down is an event the wall never shows. The
-  // observation hooks hand a failed POST to the restarter, and still exit 0 so
-  // the refusal never reaches the operator's screen.
-  it('falls back to the restarter on every observed event', () => {
+describe('the observation hooks', () => {
+  // Staying silent about a refused connection and restarting a console that
+  // died are console-post.sh's job, tested beside the script; the settings
+  // installer only has to hand it the port and the timeout.
+  it('run console-post.sh on every observed event', () => {
     const block = hookBlock(4823);
     for (const event of HOOK_EVENTS) {
       const command = (block.hooks[event][0].hooks[0] as unknown as { command: string }).command;
-      expect(command).toContain('|| OCTO_PORT=4823 ');
-      expect(command).toContain('console-restart.sh');
-      expect(command.endsWith('; exit 0')).toBe(true);
+      expect(command).toContain('console-post.sh');
     }
   });
 
-  it('carries a non-default port across to the restarter', () => {
+  it('carry a non-default port to the script', () => {
     const command = (hookBlock(4400).hooks.Stop[0].hooks[0] as unknown as { command: string })
       .command;
-    expect(command).toContain('http://127.0.0.1:4400/hook');
-    expect(command).toContain('|| OCTO_PORT=4400 ');
+    expect(command).toMatch(/^OCTO_PORT=4400 /);
+  });
+
+  it('are removed again when the entry is the curl one-liner an earlier install wrote', () => {
+    const old = {
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command:
+                  "curl -sS -m 5 -X POST -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4823/hook 2>/dev/null || OCTO_PORT=4823 '/x/plugin/bin/console-restart.sh'; exit 0",
+                timeout: 5,
+              },
+            ],
+          },
+          { hooks: [{ type: 'command', command: 'notify-slack' }] },
+        ],
+      },
+    };
+    const cleaned = removeHookBlock(old) as { hooks: Record<string, HookEntry[]> };
+    expect(cleaned.hooks.Stop.map((e) => e.hooks[0].command)).toEqual(['notify-slack']);
   });
 });
 
@@ -353,7 +370,7 @@ describe('mergeHookBlock / removeHookBlock', () => {
     const stop = (merged.hooks as Record<string, HookEntry[]>).Stop;
     expect(stop).toHaveLength(2);
     expect((stop[0].hooks[0] as unknown as { command: string }).command).toBe('say done');
-    expect(stop[1].hooks[0].command).toContain('http://127.0.0.1:4823/hook');
+    expect(stop[1].hooks[0].command).toContain('console-post.sh');
   });
 
   it('claims the status line only when nobody else has it', () => {
@@ -482,7 +499,7 @@ describe('runSetup', () => {
     const settingsPath = path.join(dir, 'settings.json');
     const output = await runSetup({ settingsPath, port: 4823, confirm: false });
     expect(output).toContain('"type": "command"');
-    expect(output).toContain('http://127.0.0.1:4823/hook');
+    expect(output).toContain('console-post.sh');
     expect(output).toContain('nothing was written');
     await expect(fs.stat(settingsPath)).rejects.toThrow();
   });
@@ -627,7 +644,7 @@ describe('runSetup', () => {
     const settingsPath = path.join(dir, 'nested', 'settings.json');
     await runSetup({ settingsPath, port: 4400, confirm: true });
     const written = JSON.parse(await fs.readFile(settingsPath, 'utf8')) as { hooks: Record<string, HookEntry[]> };
-    expect(written.hooks.PreToolUse[0].hooks[0].command).toContain('http://127.0.0.1:4400/hook');
+    expect(written.hooks.PreToolUse[0].hooks[0].command).toMatch(/^OCTO_PORT=4400 /);
   });
 });
 
