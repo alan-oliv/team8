@@ -13,5 +13,5 @@ async function read($: EngineInterface): Promise<boolean> {
 
 // The environment is fixed for the life of the process, so one read serves every hook.
 export function inHerdr($: EngineInterface): Promise<boolean> {
-  return (answer ??= read($))
+  return (answer ??= read($).catch(() => false))
 }

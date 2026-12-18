@@ -56,11 +56,21 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
 test('in herdr mode the module draws nothing, starts no timer and calls nothing', async ($, on) => {
   const clock = stub(on, { env: { TEAM8_TEAMMATE: 'delta@session-c96d3e91' } })
+  let listed = 0
+  on('agent.list', () => (listed++, { value: [] }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', { tool: 'TaskUpdate' }, () => ({ result: { statusChange: { to: 'completed' } } }))
   await $.session.start(START)
+  await $.prompt.submit({ text: '/team8:plan the band', wait: false, origin: { kind: 'composer' } })
+  await $.tool.call({ tool: 'Skill', skill: 'team8:plan' })
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed', agentId: 'delta@team' })
+  await $.turn.complete({ answer: 'done', durationMs: 1200, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(6000)
   const band = await $.ui.mount({ plugin: 'team8', surface: 'terminal', component: 'AbovePrompt', props: BAND })
-  expect(await band.find({ type: 'Text', text: /subagents|teammates|spec|planning/ })).toBeFalsy()
+  expect(await band.find({ type: 'Text', text: /team8/ })).toBeFalsy()
   expect(live.fetched).toBe(0)
+  expect(listed).toBe(0)
 })
 
 test('the band says team8, with no clock, before any team8 skill runs', async ($, on) => {
