@@ -3,7 +3,7 @@
   "leadSessionId": "",
   "startedAt": 1797432164439,
   "totalTokens": 10584,
-  "totalCostUsd": 0.0652446,
+  "totalCostUsd": 0.01631115,
   "agents": [
     {
       "name": "team-lead",
@@ -16,9 +16,9 @@
       "turns": 1,
       "turnStartedAt": 1797432165839,
       "contextTokens": 22246,
-      "contextLimit": 200000,
-      "compactAt": 167000,
-      "costUsd": 0.048755,
+      "contextLimit": 500000,
+      "compactAt": 500000,
+      "costUsd": 0.01218875,
       "tokenSplit": {
         "in": 8812,
         "out": 99,
@@ -97,7 +97,7 @@
         "returnedAt": 1797432175900,
         "durationMs": 8420,
         "tokens": 1673,
-        "costUsd": 0.0164896,
+        "costUsd": 0.0041224,
         "tokenSplit": {
           "in": 1613,
           "out": 60,
