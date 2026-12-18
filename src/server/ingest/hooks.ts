@@ -4,6 +4,7 @@ import { holdMsFor, type HeldPermit, type Permits } from '../control/permits';
 import { logError } from '../log';
 import { readAskContext } from './ask-context';
 import type { AskQuestion } from '../../shared/domain';
+import { isCodexRollout, type CodexSessions } from '../codex-sessions';
 
 export const DEFAULT_PERMISSION_TIMEOUT_MS = 600_000;
 const SUBAGENT_ID = /^a(.+)-[0-9a-f]{16}$/;
@@ -39,6 +40,8 @@ export interface HookDeps {
   onSessionEnd?: (sessionId: string) => void;
   /** The frame changed with no store append: a hold for a session this console is not showing came or went. */
   publish?: () => void;
+  /** Codex sessions announce themselves by hook, since Codex keeps no pid file. */
+  codex?: { sessions: CodexSessions; sessionsRoot: string };
 }
 
 export interface HookHandlers {
@@ -121,6 +124,7 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
     toolName: string | undefined,
     signal: AbortSignal | undefined,
     session?: string,
+    codex = false,
   ): Promise<HookResponse> => {
     // Holding in read-only mode is the worst of both worlds: the card
     // renders with its buttons disabled, /api/permits 409s, and nobody can
@@ -137,13 +141,15 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
     // still lands its card before hook() first yields.
     const transcriptPath = str(b.transcript_path);
     const context = questions && transcriptPath ? await readAskContext(transcriptPath) : undefined;
+    // Codex says why it is asking; Claude Code does not.
+    const why = codex ? str(bagOf(b.tool_input).description) : undefined;
     const card = {
       kind: 'permission' as const,
       agent,
       reason: 'permission',
       detail: questions
         ? `AskUserQuestion — ${questions.length} question(s) for you`
-        : `${toolName ?? 'unknown'} — awaiting your decision`,
+        : `${toolName ?? 'unknown'} — ${why ?? 'awaiting your decision'}`,
       expiresAt: Date.now() + holdMsFor(timeoutMs),
       ...(questions ? { questions } : {}),
       ...(context ? { context } : {}),
@@ -169,7 +175,11 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
           hookEventName: 'PermissionRequest',
           decision:
             decided.decision === 'allow'
-              ? { behavior: 'allow', ...(decided.updatedInput ? { updatedInput: decided.updatedInput } : {}) }
+              ? {
+                  behavior: 'allow',
+                  // Codex fails a PermissionRequest answer that carries updatedInput.
+                  ...(decided.updatedInput && !codex ? { updatedInput: decided.updatedInput } : {}),
+                }
               : { behavior: 'deny', message: decided.reason ?? '' },
         },
       },
@@ -185,12 +195,25 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
         const event = str(b.hook_event_name) ?? '';
         const sid = str(b.session_id);
         const lead = deps.leadSessionId?.();
+        const transcriptPath = str(b.transcript_path);
+        const codex = deps.codex !== undefined && isCodexRollout(transcriptPath, deps.codex.sessionsRoot);
+        if (codex && sid && transcriptPath) {
+          deps.codex!.sessions.seen({
+            sessionId: sid,
+            transcriptPath,
+            cwd: str(b.cwd),
+            model: str(b.model),
+            event,
+          });
+        }
         // Hooks are user-scope, so every Claude Code session on the machine posts
         // here. A hook with no agent_id is either the lead's or a foreign
         // session's own lead-shaped hooks — only the former belongs to this
         // console. Teammates always carry an agent_id (see agentNameFrom below).
-        const foreign = !str(b.agent_id) && !!lead && !!sid && sid !== lead;
-        const agent = agentNameFrom(b.agent_id, leadName);
+        // A Codex subagent's hook carries its PARENT's session id, so for Codex
+        // the session alone says whose it is.
+        const foreign = (codex || !str(b.agent_id)) && !!lead && !!sid && sid !== lead;
+        const agent = codex ? leadName : agentNameFrom(b.agent_id, leadName);
         const toolName = str(b.tool_name);
         // The band in plugin/hooks/team8.tsx calls TaskList every 5s from the lead's process,
         // so these are not the lead working and would fill the hook retention in minutes.
@@ -199,8 +222,10 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
         // answers for a session it is not showing: held and tagged with that
         // session, and kept off this session's log, so its card surfaces when
         // the operator switches there (see publish in index.ts).
-        if (foreign && event === 'PermissionRequest') return holdPermission(b, agent, toolName, signal, sid);
+        if (foreign && event === 'PermissionRequest') return holdPermission(b, agent, toolName, signal, sid, codex);
         if (foreign && event !== 'SessionEnd') return { status: 200, body: {} };
+        // A Codex subagent's activity is read from its rollout; its hooks have no roster name to go under.
+        if (codex && str(b.agent_id) && event !== 'PermissionRequest') return { status: 200, body: {} };
         const text = str(b.message) ?? str(b.prompt);
         store.append('hook', { event, agent, toolName, text }, agent);
         if (event === 'SessionEnd' && sid) deps.onSessionEnd?.(sid);
@@ -216,7 +241,9 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
         // PostToolUse fires, but our hold never hears about it and sits stuck
         // until the auto-deny timer. Treat "the tool already completed" as
         // resolution regardless of how it got answered.
-        if (event === 'PostToolUse') {
+        // Codex shows no terminal prompt while a PermissionRequest hook is pending, and every
+        // Codex agent maps to the lead, so this would settle a subagent's hold with the lead's tool.
+        if (event === 'PostToolUse' && !codex) {
           for (const permit of permits.list()) {
             if (ownsHold(permit, agent, sid) && permit.toolName === toolName) permits.resolve(permit.id, 'allow');
           }
@@ -252,7 +279,7 @@ export function createHookHandlers(deps: HookDeps): HookHandlers {
         }
 
         if (event !== 'PermissionRequest') return { status: 200, body: {} };
-        return holdPermission(b, agent, toolName, signal);
+        return holdPermission(b, agent, toolName, signal, undefined, codex);
       } catch (err) {
         logError('hook', err);
         return { status: 200, body: {} };
