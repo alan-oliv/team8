@@ -25,7 +25,7 @@ export async function queueCodexPrompt(
   run: RunCommand = runExecFile,
   bin = 'codex',
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  const { code, stderr } = await run(bin, ['queue', '--thread', session.id, `--message=${text}`], {
+  const { code, stderr } = await run(bin, ['queue', `--thread=${session.id}`, `--message=${text}`], {
     cwd: session.cwd,
     timeoutMs: CODEX_QUEUE_TIMEOUT_MS,
   });

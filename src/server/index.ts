@@ -1370,7 +1370,7 @@ export async function main(argv: string[]): Promise<number> {
         : {}),
       switching,
       leadReachable: leadSessionId !== undefined && outbox.reachable(leadSessionId),
-      ...(currentTeam === '' && codexSessions.get(currentSession) ? { cli: 'codex' as const } : {}),
+      ...(codexOnScreen ? { cli: 'codex' as const } : {}),
       watching,
       build,
       workflows,
@@ -1406,6 +1406,14 @@ export async function main(argv: string[]): Promise<number> {
   // boot by `--session`, and by selectSession below. Kept apart from
   // `currentTeam` so neither mode's no-op check can answer for the other.
   let currentSession = teamName ? '' : (leadSessionId ?? '');
+  // The session on screen when it is a Codex one, recorded when it is put on
+  // screen: the registry drops a session at its SessionEnd, and the transcript
+  // still on screen stays a Codex one. `cwd` is refreshed by the follower.
+  const codexOf = (id: string): { id: string; cwd: string } | undefined => {
+    const s = codexSessions.get(id);
+    return s ? { id: s.id, cwd: s.cwd } : undefined;
+  };
+  let codexOnScreen = currentSession ? codexOf(currentSession) : undefined;
   // The picker's rows, as of the follower's last tick, and their JSON so a
   // tick that changed nothing publishes nothing. Not `sessions`: several
   // closures below bind that name to `readSessions()`.
@@ -1473,7 +1481,7 @@ export async function main(argv: string[]): Promise<number> {
    */
   const leadFactsOf = async (id: string | undefined): Promise<typeof leadFacts> => {
     if (!id) return {};
-    const cx = codexSessions.get(id);
+    const cx = codexOnScreen?.id === id ? codexOnScreen : undefined;
     if (cx) {
       return {
         sessionName: (await threadNameOf(codexDir, id)) ?? path.basename(cx.cwd),
@@ -1627,6 +1635,7 @@ export async function main(argv: string[]): Promise<number> {
     leadSessionId = lead;
     currentTeam = team;
     currentSession = '';
+    codexOnScreen = undefined;
     // Dropped, not left to the follower's next tick: these are the OLD team's
     // name and branch, and holding them for even one interval would show the
     // session you just left in the header of the one you switched to. Cleared
@@ -1701,6 +1710,7 @@ export async function main(argv: string[]): Promise<number> {
     leadSessionId = sessionId;
     currentTeam = '';
     currentSession = sessionId;
+    codexOnScreen = codexOf(sessionId);
     leadFacts = {};
     ingest = startIngest(gen, undefined, sessionId, carryByTarget.get(sessionId));
     await ingest.sweep();
@@ -1785,7 +1795,7 @@ export async function main(argv: string[]): Promise<number> {
     process.exit(0);
   };
   const stopIdle = async (): Promise<void> => {
-    logInfo('no claude session is running, stopping');
+    logInfo('no Claude or Codex session is running, stopping');
     watch({ kind: 'auto' });
     await recording;
     stop();
@@ -1796,10 +1806,7 @@ export async function main(argv: string[]): Promise<number> {
     permits,
     outbox,
     leadSessionId: () => leadSessionId,
-    codexSession: () => {
-      const s = currentTeam === '' ? codexSessions.get(currentSession) : undefined;
-      return s ? { id: s.id, cwd: s.cwd } : undefined;
-    },
+    codexSession: () => codexOnScreen,
     hooks: createHookHandlers({
       store: live,
       permits,
@@ -1874,6 +1881,8 @@ export async function main(argv: string[]): Promise<number> {
     const listed = await listLive(teamsRoot, sessionsRoot, projectsRoot, currentTeam || currentSession);
     const walk = listed.walk;
     const codexLive = codexSessions.live();
+    const onScreen = codexOnScreen && codexLive.find((s) => s.id === codexOnScreen!.id);
+    if (onScreen && codexOnScreen) codexOnScreen = { id: onScreen.id, cwd: onScreen.cwd };
     const rows = [...listed.rows, ...(await codexRows(codexLive, codexDir, currentTeam ? '' : currentSession, codexSubagentsOf))];
     // `claude plugin update` can land a newer build while this one serves.
     build = withInstalled(build, await installedVersion(cli.claudeHome));

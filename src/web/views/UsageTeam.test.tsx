@@ -361,6 +361,11 @@ describe('UsageTeam — donut, rate card, pressure, coordination, worth-it', () 
     expect(rateModels().every((m) => m.startsWith('gpt-'))).toBe(true);
   });
 
+  it('leaves out the note on Claude Code teammates\' cache lifetime on a Codex session', () => {
+    renderUsage(vi.fn(), { state: { ...sampleTeamState(), cli: 'codex' } });
+    expect(screen.queryByTestId('usage-rate-note')).toBeNull();
+  });
+
   it('shows the derived cache-write and cache-read columns and the 5-minute TTL footnote', () => {
     renderUsage();
     const opus = screen.getAllByTestId('usage-rate-row').find((r) => r.textContent?.includes('claude-opus-5'))!;

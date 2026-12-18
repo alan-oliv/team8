@@ -216,10 +216,11 @@ export function App() {
 
   const askStop = useCallback(
     (name: string) => {
+      if (codex) return;
       const agent = state?.agents.find((a) => a.name === name);
       if (agent && agent.status !== 'departed' && !state?.readOnly) setStopping(agent);
     },
-    [state],
+    [state, codex],
   );
 
   // "End it for real" on the left-session screen is the same destructive verb
@@ -283,9 +284,7 @@ export function App() {
     },
     // `x` opens the same confirmation the control does — the keystroke used to
     // send the request outright, which is a hard thing to undo from one key.
-    stop: (name) => {
-      if (!codex) askStop(name);
-    },
+    stop: askStop,
     toggleTeams,
     // The patch and the question each own the keyboard while open, or Esc
     // interrupts the focused agent instead of closing or declining.

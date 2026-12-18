@@ -15,7 +15,7 @@ describe('queueCodexPrompt', () => {
       {
         cmd: 'codex',
         // `--message=` form: a text that starts with a dash is still the value, never a flag.
-        args: ['queue', '--thread', session.id, '--message=--help; rm -rf "$HOME"\nsecond line'],
+        args: ['queue', `--thread=${session.id}`, '--message=--help; rm -rf "$HOME"\nsecond line'],
         opts: { cwd: '/work/shop', timeoutMs: CODEX_QUEUE_TIMEOUT_MS },
       },
     ]);

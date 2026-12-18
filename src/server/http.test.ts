@@ -824,7 +824,7 @@ describe('agent actions on a Codex session', () => {
     await startWith({ codexSession, runCommand: async (_cmd, args) => (ran.push(args), { code: 0, stderr: '' }) });
     const res = await postHere('/api/agents/team-lead/message', { text: 'run the tests' });
     expect(res.status).toBe(200);
-    expect(ran).toEqual([['queue', '--thread', codexSession().id, '--message=run the tests']]);
+    expect(ran).toEqual([['queue', `--thread=${codexSession().id}`, '--message=run the tests']]);
     await expect(fs.readFile(path.join(dir, TEAM, 'inboxes', 'team-lead.json'), 'utf8')).rejects.toThrow();
   });
 

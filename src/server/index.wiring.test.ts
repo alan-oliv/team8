@@ -1086,6 +1086,35 @@ describe('which team a console boots onto', () => {
     expect((await readRecord(home, port, { kind: 'auto' })).watching).toEqual({ kind: 'auto' });
   }, FOLLOW_INTERVAL_MS * (IDLE_EXIT_TICKS + 5));
 
+  it('keeps a Codex session on screen a Codex one after it ends, while a Claude session keeps the console up', async () => {
+    home = await layout();
+    await fs.writeFile(
+      path.join(home, 'sessions', `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: SOLO_SESSION, status: 'idle', cwd: process.cwd() }),
+    );
+    const codexHome = path.join(home, 'codex');
+    const id = '01a27f77-2a1f-73a2-880c-36fae453e4fb';
+    const rollout = path.join(codexHome, 'sessions', '2026', '12', '16', `rollout-2026-12-16T15-27-27-${id}.jsonl`);
+    await fs.mkdir(path.dirname(rollout), { recursive: true });
+    await fs.copyFile(path.join(FIXTURES, 'codex', 'lead-patch.jsonl'), rollout);
+    process.env.CODEX_HOME = codexHome;
+    let url: string;
+    try {
+      url = await boot(home, [], null);
+    } finally {
+      delete process.env.CODEX_HOME;
+    }
+    const hook = (event: string) =>
+      postHook(url, { hook_event_name: event, session_id: id, transcript_path: rollout, cwd: process.cwd() });
+    await hook('SessionStart');
+    expect((await selectSession(url, id)).status).toBe(200);
+    expect((await snapshot(url)).cli).toBe('codex');
+
+    await hook('SessionEnd');
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await snapshot(url)).cli).toBe('codex');
+  }, 20_000);
+
   it('stops at once on the last running session\'s SessionEnd, without waiting out the idle ticks', async () => {
     home = await layout();
     // One live session: this test process. Its pid keeps answering after the

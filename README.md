@@ -186,7 +186,7 @@ Set it up once, with `codex` installed:
 1. Run `/team8:setup` in Claude Code (or `npm run setup -- --yes` from a checkout). It adds the console's hooks to `~/.codex/hooks.json` and keeps a copy of the file it found as `hooks.json.team8.bak`.
 2. Open Codex, type `/hooks`, and trust the team8 entries. Codex does not run a hook until you do.
 
-From then on a Codex session starts the console if it is not running and appears in the session picker, marked `codex`.
+From then on a Codex session starts the console if it is not running and appears in the session picker, marked `codex`. A Codex terminal killed without closing the session sends no word that it ended, so its row stays in the picker, and keeps the console running, for up to 60 minutes.
 
 What a Codex session does not have:
 

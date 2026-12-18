@@ -477,12 +477,15 @@ function RateCardPanel({ models, codex }: { models: readonly ModelSpend[]; codex
           )}
         </div>
       ))}
-      <div data-testid="usage-rate-note" style={PROSE}>
-        {`Cache writes bill at 1.25× the input rate and reads at ${readRatios} of it by model, which is why the total is not several times larger. `}
-        {"A teammate's cache TTL is 5 minutes by default, separate from the main conversation's — a teammate idle longer than that pays the write again on its next turn. "}
-        <code style={{ color: 'var(--color-accent-400)' }}>subagentPromptCacheTtl: 1h</code>
-        {' extends it and bills writes higher.'}
-      </div>
+      {/* Claude Code's cache rules; a Codex session's rates follow none of them. */}
+      {!codex && (
+        <div data-testid="usage-rate-note" style={PROSE}>
+          {`Cache writes bill at 1.25× the input rate and reads at ${readRatios} of it by model, which is why the total is not several times larger. `}
+          {"A teammate's cache TTL is 5 minutes by default, separate from the main conversation's — a teammate idle longer than that pays the write again on its next turn. "}
+          <code style={{ color: 'var(--color-accent-400)' }}>subagentPromptCacheTtl: 1h</code>
+          {' extends it and bills writes higher.'}
+        </div>
+      )}
     </div>
   );
 }

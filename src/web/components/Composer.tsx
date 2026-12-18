@@ -427,8 +427,14 @@ export function Composer({
       {ack && (
         <span
           data-testid="composer-ack"
+          title={ack}
+          // A refusal carries the server's reason, which must not push the input aside.
           style={{
-            flex: 'none',
+            flex: '0 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
             fontSize: '10px',
             color: ack.startsWith('not sent') ? 'var(--fail)' : 'var(--color-neutral-600)',
           }}
