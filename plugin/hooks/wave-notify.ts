@@ -1,4 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
+import { inHerdr } from './herdr.ts'
 import { noticeText, unblockedIdle, type ListedTask } from './wave.ts'
 
 // ponytail: the reported ids live in module memory, so a reload can repeat a
@@ -22,6 +23,7 @@ async function notify($: EngineInterface, agentId: string, completedId: string) 
 
 export const register: Register = on => {
   on('tool.call', { tool: 'TaskUpdate' }, async ($, e, next) => {
+    if (await inHerdr($)) return next(e)
     const r = await next(e)
     const change = (r.result as { statusChange?: { to: string } } | undefined)?.statusChange
     if (e.agentId && change?.to === 'completed') {

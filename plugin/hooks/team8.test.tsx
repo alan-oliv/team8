@@ -11,16 +11,18 @@ const TASKS = [
 const BAND = { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 9 }, view: {} }
 const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as const
 
-const live = { id: SESSION, messages: DECIDED as unknown[], tasks: TASKS as unknown[] }
+const live = { id: SESSION, messages: DECIDED as unknown[], tasks: TASKS as unknown[], fetched: 0 }
 
 // Answers beneath the module for each call it makes on $. The kit's bottom
 // hook throws on anything left unanswered.
-function stub(on: On, { messages = DECIDED, tasks = TASKS, consoleUp = true, store = {} as Record<string, unknown> } = {}) {
+function stub(on: On, { messages = DECIDED, tasks = TASKS, consoleUp = true, store = {} as Record<string, unknown>, env = {} as Record<string, string> } = {}) {
   live.id = SESSION
   live.messages = messages
   live.tasks = tasks
+  live.fetched = 0
   const clock = mock.clock(on)
   mock.store(on, store)
+  mock.env(on, env)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('ui.render', () => ({ type: 'Box' }))
   on('session.id', () => ({ value: live.id }))
@@ -29,7 +31,7 @@ function stub(on: On, { messages = DECIDED, tasks = TASKS, consoleUp = true, sto
   on('tool.call', { tool: 'Write' }, () => ({ result: {} }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: {} }))
   on('tool.call', { tool: 'Skill' }, () => ({ result: {} }))
-  on('http.fetch', () => ({
+  on('http.fetch', () => (live.fetched++, {
     value: consoleUp
       ? { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true }) }
       : { status: 503, ok: false, headers: {}, text: '{}' },
@@ -51,6 +53,15 @@ for (const surface of ['terminal', 'desktop'] as const) {
     else expect(await band.find({ type: 'Text', text: 'team:8/s/abcd1234' })).toBeTruthy()
   })
 }
+
+test('in herdr mode the module draws nothing, starts no timer and calls nothing', async ($, on) => {
+  const clock = stub(on, { env: { TEAM8_TEAMMATE: 'delta@session-c96d3e91' } })
+  await $.session.start(START)
+  await clock.advance(6000)
+  const band = await $.ui.mount({ plugin: 'team8', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+  expect(await band.find({ type: 'Text', text: /subagents|teammates|spec|planning/ })).toBeFalsy()
+  expect(live.fetched).toBe(0)
+})
 
 test('the band says team8, with no clock, before any team8 skill runs', async ($, on) => {
   stub(on, { messages: [] })
