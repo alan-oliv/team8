@@ -62,6 +62,7 @@ export function App() {
   }, []);
 
   const state = store.state;
+  const codex = state?.cli === 'codex';
 
   // Solo (decisions 23/24): a roster of one whose session carries a subagent
   // tree. The switcher then offers stream · trace · tasks · usage, and a
@@ -215,10 +216,11 @@ export function App() {
 
   const askStop = useCallback(
     (name: string) => {
+      if (codex) return;
       const agent = state?.agents.find((a) => a.name === name);
       if (agent && agent.status !== 'departed' && !state?.readOnly) setStopping(agent);
     },
-    [state],
+    [state, codex],
   );
 
   // "End it for real" on the left-session screen is the same destructive verb
@@ -278,7 +280,7 @@ export function App() {
     setFocused: store.setAgent,
     setView: store.setView,
     interrupt: (name) => {
-      if (!isDeparted(name)) void postJson(`/api/agents/${encodeURIComponent(name)}/interrupt`);
+      if (!codex && !isDeparted(name)) void postJson(`/api/agents/${encodeURIComponent(name)}/interrupt`);
     },
     // `x` opens the same confirmation the control does — the keystroke used to
     // send the request outright, which is a hard thing to undo from one key.
@@ -362,7 +364,7 @@ export function App() {
 
   return (
     <>
-    <StopContext.Provider value={stopControl}>
+    <StopContext.Provider value={codex ? null : stopControl}>
     <SettingsContext.Provider value={appearance.settings}>
     <CastContext.Provider value={cast}>
     <DiffContext.Provider value={store.setOpenDiff}>
@@ -414,6 +416,7 @@ export function App() {
             now={now}
             readOnly={state.readOnly}
             leadReachable={state.leadReachable ?? false}
+            codex={codex}
             widths={store.widths}
             onWidthChange={store.setWidth}
             tasks={state.tasks}

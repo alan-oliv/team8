@@ -177,6 +177,15 @@ describe('Wall', () => {
     expect(screen.queryByTestId('composer-solo')).toBeNull();
   });
 
+  // `codex queue` starts a turn on the session itself: no inbox to drain.
+  it('gives a Codex session the composer', () => {
+    render(
+      <Wall agents={[agents[0]]} focused={agents[0].name} onFocus={vi.fn()} now={FIXTURE_NOW} codex />,
+    );
+    expect(screen.getByTestId('composer-input')).toBeTruthy();
+    expect(screen.queryByTestId('composer-solo')).toBeNull();
+  });
+
   it('shows the solo lead a working line while it works and the cursor row when idle', () => {
     const solo = (status: 'working' | 'idle') => (
       <Wall

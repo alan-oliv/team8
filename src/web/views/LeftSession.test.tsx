@@ -126,3 +126,10 @@ it('lists the other sessions on the machine, each one click away', () => {
   fireEvent.click(rows[0]);
   expect(onSwitchTo).toHaveBeenCalledWith('b5129c7b-a009-4de3-9a42-4664d1214f39');
 });
+
+// Codex has no command that ends a session from outside.
+it('offers no end it for real on a Codex session', () => {
+  renderScreen({ state: { ...state, cli: 'codex' } });
+  expect(screen.getByTestId('watch-again')).toBeTruthy();
+  expect(screen.queryByTestId('end-for-real')).toBeNull();
+});

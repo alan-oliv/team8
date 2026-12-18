@@ -204,6 +204,17 @@ describe('Composer send acknowledgement', () => {
     expect(input.value).toBe('hello');
   });
 
+  it("shows the server's reason when a refused send carries one", async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => ({ error: 'codex queue failed', message: 'error: no session with that id' }),
+    });
+    render(<Composer agent={live} variant="wall" teamLive />);
+    await type(screen.getByTestId('composer-input'), 'hello');
+    await waitFor(() => expect(ack()).toBe('not sent · error: no session with that id'));
+  });
+
   const asked = (agent: string): NeedsYouItem => ({
     id: 'permit-q',
     kind: 'permission',

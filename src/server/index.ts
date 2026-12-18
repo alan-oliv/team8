@@ -21,9 +21,13 @@ import { autoTeam, teamOfSession } from './watch';
 import { installedVersion, readBuildInfo, withInstalled } from './build-info';
 import { recordPathFor, writeConsoleRecord } from './console-record';
 import { checkClaudeVersion, readClaudeVersion, runSetup } from './setup';
-import { isPidAlive, recycledSpares } from './lifecycle';
+import { isPidAlive, PLUGIN_DIR, recycledSpares } from './lifecycle';
 import { logError, logInfo } from './log';
 import { runMeasure } from './measure/cli';
+import { codexHome, createCodexSessions, threadNameOf, type CodexSession } from './codex-sessions';
+import { metaOf } from '../shared/providers/codex';
+import { codexDayDirs } from './ingest/files';
+import { runCodexSetup } from './codex-setup';
 import type { TeamConfig } from '../shared/roster';
 import type { DecidedMode, SessionRow, TeamSummary, TeamState, Watching } from '../shared/domain';
 
@@ -911,6 +915,42 @@ interface TeamWalk {
   adopted: Set<string>;
 }
 
+/** The picker's rows for the Codex sessions the registry holds as live. */
+export async function codexRows(
+  sessions: CodexSession[],
+  home: string,
+  current: string,
+  subagentsOf: (s: CodexSession) => Promise<number>,
+): Promise<SessionRow[]> {
+  const rows: SessionRow[] = [];
+  for (const s of sessions) {
+    if (!s.cwd) continue;
+    const subagents = await subagentsOf(s);
+    const branch = await branchOf(s.cwd);
+    const diffstat = await diffstatOf(s.cwd);
+    rows.push({
+      id: s.id,
+      cli: 'codex',
+      title: (await threadNameOf(home, s.id)) ?? path.basename(s.cwd),
+      members: 1,
+      folder: s.cwd,
+      busy: s.busy,
+      current: s.id === current,
+      ...(branch ? { branch } : {}),
+      ...(subagents > 0 ? { subagents } : {}),
+      ...(diffstat ? { diffstat } : {}),
+    });
+  }
+  return rows;
+}
+
+/** With no Claude session to show, the console shows the newest Codex one. */
+export function autoCodexTarget(opts: { claudeLive: number; codex: CodexSession[]; current: string }): string | undefined {
+  if (opts.claudeLive > 0 || opts.codex.length === 0) return undefined;
+  if (opts.codex.some((s) => s.id === opts.current)) return undefined;
+  return opts.codex[opts.codex.length - 1].id;
+}
+
 export async function walkTeams(
   teamsRoot: string,
   sessionsRoot: string,
@@ -1178,6 +1218,17 @@ export async function main(argv: string[]): Promise<number> {
         uninstall: cli.command === 'uninstall',
       }),
     );
+    const hasCodex = await execFileAsync('codex', ['--version']).then(() => true, () => false);
+    const codexOut = await runCodexSetup({
+      hooksPath: path.join(codexHome(), 'hooks.json'),
+      linkPath: path.join(cli.claudeHome, 'team8', 'plugin'),
+      pluginDir: PLUGIN_DIR,
+      port: cli.port,
+      confirm: cli.confirm,
+      uninstall: cli.command === 'uninstall',
+      hasCodex,
+    });
+    if (codexOut) console.log(codexOut);
     return 0;
   }
 
@@ -1206,6 +1257,43 @@ export async function main(argv: string[]): Promise<number> {
   const sessionsRoot = path.join(cli.claudeHome, 'sessions');
   const projectsRoot = path.join(cli.claudeHome, 'projects');
   setTeamsRoot(teamsRoot);
+  const codexDir = codexHome();
+  const codexRoot = path.join(codexDir, 'sessions');
+  const codexSessions = createCodexSessions({
+    file: path.join(cli.claudeHome, 'team8', 'codex-sessions.json'),
+    sessionsRoot: codexRoot,
+  });
+  // file -> whether its first line names `id` as parent; a rollout's first line never changes.
+  const codexParents = new Map<string, string | null>();
+  const codexSubagentsOf = async (s: CodexSession): Promise<number> => {
+    let n = 0;
+    for (const dir of codexDayDirs(codexRoot, s.rollout, new Date())) {
+      let names: string[];
+      try {
+        names = await fs.readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (!name.endsWith('.jsonl') || file === s.rollout) continue;
+        if (!codexParents.has(file)) {
+          const fh = await fs.open(file, 'r').catch(() => null);
+          if (!fh) continue;
+          try {
+            const { buffer, bytesRead } = await fh.read(Buffer.alloc(65536), 0, 65536, 0);
+            const meta = metaOf(buffer.subarray(0, bytesRead).toString('utf8').split('\n')[0]);
+            // A first line still being written is asked again on the next tick.
+            if (meta) codexParents.set(file, meta.parent ?? null);
+          } finally {
+            await fh.close();
+          }
+        }
+        if (codexParents.get(file) === s.id) n += 1;
+      }
+    }
+    return n;
+  };
 
   const discovered = await discoverTeam(teamsRoot, sessionsRoot, cli.team, { session: cli.session, projectsRoot });
   // --team can name a team whose config.json has not been written yet (the
@@ -1282,6 +1370,7 @@ export async function main(argv: string[]): Promise<number> {
         : {}),
       switching,
       leadReachable: leadSessionId !== undefined && outbox.reachable(leadSessionId),
+      ...(codexOnScreen ? { cli: 'codex' as const } : {}),
       watching,
       build,
       workflows,
@@ -1317,6 +1406,14 @@ export async function main(argv: string[]): Promise<number> {
   // boot by `--session`, and by selectSession below. Kept apart from
   // `currentTeam` so neither mode's no-op check can answer for the other.
   let currentSession = teamName ? '' : (leadSessionId ?? '');
+  // The session on screen when it is a Codex one, recorded when it is put on
+  // screen: the registry drops a session at its SessionEnd, and the transcript
+  // still on screen stays a Codex one. `cwd` is refreshed by the follower.
+  const codexOf = (id: string): { id: string; cwd: string } | undefined => {
+    const s = codexSessions.get(id);
+    return s ? { id: s.id, cwd: s.cwd } : undefined;
+  };
+  let codexOnScreen = currentSession ? codexOf(currentSession) : undefined;
   // The picker's rows, as of the follower's last tick, and their JSON so a
   // tick that changed nothing publishes nothing. Not `sessions`: several
   // closures below bind that name to `readSessions()`.
@@ -1347,6 +1444,10 @@ export async function main(argv: string[]): Promise<number> {
       leadSessionId: lead,
       sessionOnly: team === undefined && lead !== undefined,
       adoptExistingTeams: false,
+      ...(() => {
+        const cx = team === undefined && lead ? codexSessions.get(lead) : undefined;
+        return cx ? { codex: { sessionsRoot: codexRoot, sessionId: cx.id, rollout: cx.rollout } } : {};
+      })(),
       ...carry,
       onTeam: (info) => {
         if (gen !== generation) return;
@@ -1380,6 +1481,13 @@ export async function main(argv: string[]): Promise<number> {
    */
   const leadFactsOf = async (id: string | undefined): Promise<typeof leadFacts> => {
     if (!id) return {};
+    const cx = codexOnScreen?.id === id ? codexOnScreen : undefined;
+    if (cx) {
+      return {
+        sessionName: (await threadNameOf(codexDir, id)) ?? path.basename(cx.cwd),
+        branch: await branchOf(cx.cwd),
+      };
+    }
     const sessions = await readSessions(sessionsRoot);
     const dir = await sessionProjectDir(projectsRoot, id, sessions.cwds.get(id));
     const meta: { title?: string; branch?: string; mode?: DecidedMode } = dir
@@ -1527,6 +1635,7 @@ export async function main(argv: string[]): Promise<number> {
     leadSessionId = lead;
     currentTeam = team;
     currentSession = '';
+    codexOnScreen = undefined;
     // Dropped, not left to the follower's next tick: these are the OLD team's
     // name and branch, and holding them for even one interval would show the
     // session you just left in the header of the one you switched to. Cleared
@@ -1601,6 +1710,7 @@ export async function main(argv: string[]): Promise<number> {
     leadSessionId = sessionId;
     currentTeam = '';
     currentSession = sessionId;
+    codexOnScreen = codexOf(sessionId);
     leadFacts = {};
     ingest = startIngest(gen, undefined, sessionId, carryByTarget.get(sessionId));
     await ingest.sweep();
@@ -1617,13 +1727,20 @@ export async function main(argv: string[]): Promise<number> {
   const targetOf = async (walk: TeamWalk): Promise<Target | undefined> => {
     if (watching.kind === 'team') return undefined;
     if (watching.kind === 'session') {
+      if (codexSessions.get(watching.id)) return { session: watching.id };
       const id = watching.id;
       const team = teamOfSession(walk.teams, walk.drivers, await forkChainOf(projectsRoot, id));
       return team ? { team: team.name, lead: team.leadSessionId || id } : { session: id };
     }
     if (walk.teams.some((t) => t.name === currentTeam && t.members >= 2 && t.live)) return undefined;
     const team = autoTeam(walk.teams);
-    return team ? { team: team.name, lead: team.leadSessionId } : undefined;
+    if (team) return { team: team.name, lead: team.leadSessionId };
+    const cx = autoCodexTarget({
+      claudeLive: walk.sessions.live.size,
+      codex: codexSessions.live(),
+      current: currentTeam === '' ? currentSession : '',
+    });
+    return cx ? { session: cx } : undefined;
   };
 
   const shows = (target: Target): boolean =>
@@ -1642,6 +1759,13 @@ export async function main(argv: string[]): Promise<number> {
     }
     switching = true;
     try {
+      if (codexSessions.get(sessionId)) {
+        watch({ kind: 'session', id: sessionId });
+        const target: Target = { session: sessionId };
+        if (shows(target)) return { ok: true, changed: false };
+        await moveTo(target);
+        return { ok: true, changed: true };
+      }
       const walk = await walkTeams(teamsRoot, sessionsRoot, sessionId, projectsRoot);
       const team = teamOfSession(walk.teams, walk.drivers, await forkChainOf(projectsRoot, sessionId));
       if (!team && !(await sessionProjectDir(projectsRoot, sessionId, walk.sessions.cwds.get(sessionId)))) {
@@ -1671,7 +1795,7 @@ export async function main(argv: string[]): Promise<number> {
     process.exit(0);
   };
   const stopIdle = async (): Promise<void> => {
-    logInfo('no claude session is running, stopping');
+    logInfo('no Claude or Codex session is running, stopping');
     watch({ kind: 'auto' });
     await recording;
     stop();
@@ -1682,6 +1806,7 @@ export async function main(argv: string[]): Promise<number> {
     permits,
     outbox,
     leadSessionId: () => leadSessionId,
+    codexSession: () => codexOnScreen,
     hooks: createHookHandlers({
       store: live,
       permits,
@@ -1689,6 +1814,7 @@ export async function main(argv: string[]): Promise<number> {
       leadSessionId: () => leadSessionId,
       publish: () => hub.publish(),
       onAgentActivity: (agent) => void ingest.drainAgent(agent),
+      codex: { sessions: codexSessions, sessionsRoot: codexRoot },
       // Respond first: the hook's curl treats a dropped reply as a crash and
       // runs console-restart.sh, which would bring this console straight back.
       onSessionEnd: (sid) =>
@@ -1697,7 +1823,7 @@ export async function main(argv: string[]): Promise<number> {
             .then((facts) => {
               // The ending session's own pid still answers while its hooks run.
               facts.live.delete(sid);
-              if (facts.live.size === 0) return stopIdle();
+              if (facts.live.size === 0 && codexSessions.live().length === 0) return stopIdle();
             })
             .catch((err: unknown) => logError('session end', err));
         }, 250),
@@ -1752,7 +1878,12 @@ export async function main(argv: string[]): Promise<number> {
     // though it also resets `switching` back to false before we resume — the
     // same bug `onTeam`'s `gen !== generation` check guards against.
     const gen = generation;
-    const { rows, walk } = await listLive(teamsRoot, sessionsRoot, projectsRoot, currentTeam || currentSession);
+    const listed = await listLive(teamsRoot, sessionsRoot, projectsRoot, currentTeam || currentSession);
+    const walk = listed.walk;
+    const codexLive = codexSessions.live();
+    const onScreen = codexOnScreen && codexLive.find((s) => s.id === codexOnScreen!.id);
+    if (onScreen && codexOnScreen) codexOnScreen = { id: onScreen.id, cwd: onScreen.cwd };
+    const rows = [...listed.rows, ...(await codexRows(codexLive, codexDir, currentTeam ? '' : currentSession, codexSubagentsOf))];
     // `claude plugin update` can land a newer build while this one serves.
     build = withInstalled(build, await installedVersion(cli.claudeHome));
 
@@ -1772,11 +1903,11 @@ export async function main(argv: string[]): Promise<number> {
     if (gen !== generation) return;
     leadFacts = facts;
 
-    // With no Claude session running there is nothing to observe, and the
+    // With no Claude or Codex session running there is nothing to observe, and the
     // console would otherwise sit on whatever it last showed — a dead session
     // over an empty picker. Recorded as `auto` first, so the hook that brings
     // it back for the next session does not reopen the one that is gone.
-    idleTicks = walk.sessions.live.size === 0 ? idleTicks + 1 : 0;
+    idleTicks = walk.sessions.live.size === 0 && codexLive.length === 0 ? idleTicks + 1 : 0;
     if (idleTicks >= IDLE_EXIT_TICKS) {
       await stopIdle();
       return;

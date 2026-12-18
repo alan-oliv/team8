@@ -9,7 +9,9 @@ afterEach(cleanup);
 it('tells the operator how a session gets back into the picker', () => {
   render(<NoSessions others={[]} onSwitchTo={vi.fn()} />);
   expect(screen.getByText('Nothing live on this machine.')).toBeTruthy();
-  expect(screen.getByText(/resume a session from your terminal/i)).toBeTruthy();
+  const how = screen.getByText(/resume one from your terminal/i);
+  expect(how.textContent).toContain('Claude Code, or Codex once its hooks are set up');
+  expect(how.textContent).toContain('codex resume');
   expect(screen.queryByTestId('no-sessions-other')).toBeNull();
 });
 

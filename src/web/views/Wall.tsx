@@ -448,7 +448,7 @@ export function taskListSummary(tasks: readonly Task[]): string {
 
 export function Wall({
   agents, focused, revealAlso = null, onFocus, now, readOnly = false, widths = {}, onWidthChange,
-  onOpenMail, subagents, tasks, leadReachable = false,
+  onOpenMail, subagents, tasks, leadReachable = false, codex = false,
 }: {
   agents: Agent[];
   focused: string | null;
@@ -467,6 +467,8 @@ export function Wall({
   tasks?: readonly Task[];
   /** The lead's session polls the console for the operator's messages: see `TeamState.leadReachable`. */
   leadReachable?: boolean;
+  /** A Codex session: `codex queue` hands the lead a message as its next prompt. */
+  codex?: boolean;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -527,7 +529,7 @@ export function Wall({
   // which stops with the last teammate. The composer says so rather than
   // queueing in silence. A lead whose session polls the console itself
   // (`leadReachable`) drains its own inbox, so it counts as live.
-  const teamLive = agents.some((a) => !a.isLead && a.status !== 'departed') || leadReachable;
+  const teamLive = agents.some((a) => !a.isLead && a.status !== 'departed') || leadReachable || codex;
 
   /**
    * A roster of one IS the parent's stream (canvas `8b`), and the stream is a

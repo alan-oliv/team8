@@ -11,6 +11,15 @@ PORT="${OCTO_PORT:-4823}"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}}"
 . "$(dirname "$0")/console-lib.sh"
+
+# Codex's hook commands reach the plugin through this link. An installed
+# plugin's folder is named after its version, so the link is moved to this one.
+# Only where setup made it: a machine without Codex gets no link.
+link="$CLAUDE_DIR/team8/plugin"
+if [ -L "$link" ] && [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ "$(readlink "$link")" != "$CLAUDE_PLUGIN_ROOT" ]; then
+  ln -sfn "$CLAUDE_PLUGIN_ROOT" "$link" 2>/dev/null
+fi
+
 payload=$(cat 2>/dev/null) || payload=''
 
 # /resume drops in-process teammates. Claude Code 2.1.296 names a team after

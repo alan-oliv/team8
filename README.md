@@ -177,6 +177,27 @@ session: the first one open holds the console, and a tab opened on another
 session reads along read-only until you pick its session in the picker, which
 hands it the console. A tab on the bare URL follows whatever the console shows.
 
+## Codex
+
+The console also shows sessions of OpenAI's Codex CLI: the stream, the subagents a session spawns, tokens and cost at OpenAI's list rates. From the browser you can send it a prompt and answer its permission requests.
+
+Set it up once, with `codex` installed:
+
+1. Run `/team8:setup` in Claude Code (or `npm run setup -- --yes` from a checkout). It adds the console's hooks to `~/.codex/hooks.json` and keeps a copy of the file it found as `hooks.json.team8.bak`.
+2. Open Codex, type `/hooks`, and trust the team8 entries. Codex does not run a hook until you do.
+
+From then on a Codex session starts the console if it is not running and appears in the session picker, marked `codex`. A Codex terminal killed without closing the session sends no word that it ended, so its row stays in the picker, and keeps the console running, for up to 60 minutes.
+
+What a Codex session does not have:
+
+- Stop and Esc. Codex has no command to interrupt a turn from outside.
+- Teams, tasks and messages between agents. Those are Claude Code's agent teams.
+- The billed total and rate-limit gauges, which come from Claude Code's status line. Cost is an estimate from token counts.
+
+A prompt from the browser is delivered with `codex queue`, which starts a turn on a session that is open and idle.
+
+To remove the hooks: `npm run uninstall -- --yes` from a checkout, or delete the entries whose command names `codex-hook.sh` from `~/.codex/hooks.json`.
+
 ## Inside herdr
 
 If you run Claude Code inside [herdr](https://herdr.dev), install `herdr@team8`

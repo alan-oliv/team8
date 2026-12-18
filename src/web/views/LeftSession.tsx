@@ -122,6 +122,8 @@ export function LeftSession({ state, now, awaySince, elsewhere, onWatchAgain, on
               >
                 watch again
               </button>
+              {/* Codex has no command that ends a session from outside. */}
+              {state.cli !== 'codex' && (
               <button
                 type="button"
                 data-testid="end-for-real"
@@ -138,6 +140,7 @@ export function LeftSession({ state, now, awaySince, elsewhere, onWatchAgain, on
               >
                 end it for real
               </button>
+              )}
             </div>
           </div>
 

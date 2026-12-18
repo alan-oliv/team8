@@ -14,6 +14,7 @@ interface CatalogFile {
   outputReserve: number;
   compactHeadroom: number;
   fallbackModel: string;
+  codexFallbackModel: string;
   fallbackWindow: number;
   aliases: Record<string, string>;
   models: Record<string, { window: number; pricing: PricingTier; longPrompt?: { over: number; pricing: PricingTier } }>;
@@ -32,6 +33,11 @@ function normalise(raw: string): string {
   return catalog.aliases[undated] ?? undated;
 }
 
+// Claude Code's auto-compact rule is not Codex's: a Codex model's meter shows its window.
+const isCodexModel = (canonical: string): boolean => canonical.startsWith('gpt-');
+const compactAtOf = (canonical: string, window: number): number =>
+  isCodexModel(canonical) ? window : compactAtFor(window);
+
 export function resolveModel(raw: string | undefined): ResolvedModel {
   const canonical = raw ? normalise(raw) : '';
   const entry = catalog.models[canonical];
@@ -39,7 +45,7 @@ export function resolveModel(raw: string | undefined): ResolvedModel {
     return {
       canonical,
       window: entry.window,
-      compactAt: compactAtFor(entry.window),
+      compactAt: compactAtOf(canonical, entry.window),
       pricing: entry.pricing,
       approximate: false,
     };
@@ -51,10 +57,14 @@ export function resolveModel(raw: string | undefined): ResolvedModel {
     return {
       canonical,
       window: family.window,
-      compactAt: compactAtFor(family.window),
+      compactAt: compactAtOf(canonical, family.window),
       pricing: family.pricing,
       approximate: true,
     };
+  }
+  if (isCodexModel(canonical)) {
+    const fallback = catalog.models[catalog.codexFallbackModel];
+    return { canonical, window: fallback.window, compactAt: fallback.window, pricing: fallback.pricing, approximate: true };
   }
   return {
     canonical: canonical || 'unknown',
