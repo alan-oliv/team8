@@ -179,31 +179,28 @@ hands it the console. A tab on the bare URL follows whatever the console shows.
 
 ## Inside herdr
 
-If you run Claude Code inside [herdr](https://herdr.dev), install `herdr@team8`
-instead. It is the same skills, agents and gates with no browser console: each
-teammate opens in its own herdr pane beside the lead, and herdr lists it as its
-own agent.
+The same plugin works inside [herdr](https://herdr.dev), with no second
+install. There each teammate opens in its own herdr pane beside the lead, herdr
+lists it as its own agent, and the browser console stays off for that session.
 
 ```bash
-claude plugin marketplace add alan-oliv/team8
-claude plugin install herdr@team8
-# if the original is installed, turn it off: only one of the two can be on
-claude plugin disable team8@team8
-# then, inside Claude Code:
+# inside Claude Code, once per machine:
 /team8:setup
 ```
 
-The skills keep their names (`/team8:plan`, `/team8:run`, and the rest), which
-is why only one of the two plugins can be enabled at a time.
+When herdr is installed, `/team8:setup` also offers a `claude()` function for
+your `~/.zshrc` or `~/.bashrc`. Inside herdr that function starts `claude` with
+`--teammate-mode tmux` and a stand-in `tmux` first on its `PATH`; the stand-in
+turns the pane calls Claude Code makes for teammates into herdr panes. Outside
+herdr the function changes nothing. Open a new herdr pane afterwards.
 
-`/team8:setup` here writes the same two `env` vars, plus a `claude()` function
-in your `~/.zshrc` or `~/.bashrc`. Inside herdr that function starts `claude`
-with `--teammate-mode tmux` and a stand-in `tmux` first on its `PATH`; the
-stand-in turns the pane calls Claude Code makes for teammates into herdr panes.
-Outside herdr the function changes nothing. Open a new herdr pane afterwards
-and start `claude` as usual.
+The function is the switch:
 
-What is different from the console plugin:
+- `claude` inside herdr: teammates in panes, no console.
+- `command claude` inside herdr, or `claude` anywhere else: the console, as
+  everywhere above.
+
+What is different in panes:
 
 - No console, no terminal band and no unblock notice: the lead dispatches the
   next wave when a teammate's turn ends.
@@ -214,10 +211,19 @@ What is different from the console plugin:
 - A teammate's permission prompt opens in the lead's pane.
 - herdr shows the lead as working for as long as any teammate is alive.
 
-Needs `jq`, on macOS or Linux. Written against Claude Code `2.1.322` and herdr
-`0.9.5`: the stand-in answers the `tmux` calls of that Claude Code version,
-which are not a documented interface, and it stops with a message naming that
-version if a newer one calls something it does not know.
+The function needs `jq`, on macOS or Linux. Written against Claude Code
+`2.1.322` and herdr `0.9.5`: the stand-in answers the `tmux` calls of that
+Claude Code version, which are not a documented interface, and it stops with a
+message naming that version if a newer one calls something it does not know.
+
+Coming from `herdr@team8`? It is part of `team8` now:
+
+```bash
+claude plugin uninstall herdr@team8
+claude plugin install team8@team8
+```
+
+Your shell function keeps working as it is.
 
 ## Updating
 
@@ -318,14 +324,10 @@ npm install
 npm run dev        # server on :4823 with watch, plus the Vite dev server
 npm test
 npm run typecheck
-npm run build      # rebuilds plugin/dist and the copies in plugin-herdr
+npm run build      # rebuilds plugin/dist
 ```
 
 `plugin/dist` is committed on purpose: the plugin ships as files and nothing
 builds on the user's machine. You don't commit it yourself: every green push to
 `main` rebuilds it and commits it with the patch version bump. A local
 `npm run build` leaves it modified; discard that with `git checkout -- plugin/dist`.
-
-The copies in `plugin-herdr/` (`skills`, `agents`, `dist`, the two gates and
-`measure.md`) follow the same rule: `npm run build` refreshes them from
-`plugin/`, and the bump commits them.
