@@ -439,6 +439,8 @@ export interface TeamState {
    * when a teammate is live, the "solo session" note otherwise.
    */
   leadReachable?: boolean;
+  /** The CLI of the session on screen. Absent is Claude Code. */
+  cli?: 'codex';
 }
 
 /** The three ways `team8:tasks` can decide a batch runs — the console's three pills. */
@@ -544,6 +546,8 @@ export interface SessionRow {
   diffstat?: { added: number; removed: number };
   /** The console holds a permission request of this session for the operator. */
   needsYou?: true;
+  /** The CLI this session runs in. Absent is Claude Code. */
+  cli?: 'codex';
 }
 
 /**

@@ -15,8 +15,11 @@ import {
   walkTeams,
   DEFAULT_PORT,
   TAIL_WINDOW,
+  autoCodexTarget,
+  codexRows,
 } from './index';
 import type { EventKind, StoredEvent, Store } from './store';
+import type { CodexSession } from './codex-sessions';
 
 const FIXTURES = path.resolve(process.cwd(), 'fixtures');
 
@@ -823,5 +826,49 @@ describe('forkChainOf', () => {
 
   it('is just the session when there is no projects root to read', async () => {
     expect(await forkChainOf(undefined, 'solo')).toEqual(['solo']);
+  });
+});
+
+describe('codexRows', () => {
+  const session = (id: string, over: Partial<CodexSession> = {}): CodexSession => ({
+    id, rollout: `/c/sessions/2026/12/18/rollout-x-${id}.jsonl`, cwd: '/work/shop', firstSeen: 1, lastEvent: 2, busy: false, ...over,
+  });
+  let home: string;
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-home-'));
+    await fs.writeFile(
+      path.join(home, 'session_index.jsonl'),
+      `${JSON.stringify({ id: 'a', thread_name: 'Fix the cart', updated_at: '2026-12-18T10:00:00Z' })}\n`,
+    );
+  });
+  afterEach(() => fs.rm(home, { recursive: true, force: true }));
+
+  it('gives one row per session, marked as Codex, titled by its thread name', async () => {
+    const rows = await codexRows([session('a', { busy: true })], home, 'a', async () => 2);
+    expect(rows).toEqual([
+      expect.objectContaining({ id: 'a', cli: 'codex', title: 'Fix the cart', members: 1, folder: '/work/shop', busy: true, current: true, subagents: 2 }),
+    ]);
+  });
+
+  it('falls back to the folder name, and leaves subagents off when there are none', async () => {
+    const [row] = await codexRows([session('b')], home, 'a', async () => 0);
+    expect(row).toMatchObject({ id: 'b', cli: 'codex', title: 'shop', current: false, busy: false });
+    expect(row).not.toHaveProperty('subagents');
+  });
+
+  it('skips a session that has not said where it works', async () => {
+    expect(await codexRows([session('c', { cwd: '' })], home, 'a', async () => 0)).toEqual([]);
+  });
+});
+
+describe('autoCodexTarget', () => {
+  const s = (id: string): CodexSession => ({ id, rollout: `/r/${id}`, cwd: '/w', firstSeen: 1, lastEvent: 1, busy: false });
+  it('follows the newest Codex session when no Claude session is live', () => {
+    expect(autoCodexTarget({ claudeLive: 0, codex: [s('a'), s('b')], current: '' })).toBe('b');
+  });
+  it('stays put while a Claude session is live, when there is no Codex session, or when one is already on screen', () => {
+    expect(autoCodexTarget({ claudeLive: 1, codex: [s('a')], current: '' })).toBeUndefined();
+    expect(autoCodexTarget({ claudeLive: 0, codex: [], current: '' })).toBeUndefined();
+    expect(autoCodexTarget({ claudeLive: 0, codex: [s('a'), s('b')], current: 'a' })).toBeUndefined();
   });
 });
