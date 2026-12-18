@@ -161,3 +161,25 @@ describe('longPromptPricing', () => {
     expect(longPromptPricing('claude-opus-5-5', 900_000)).toBeUndefined();
   });
 });
+
+describe('Codex models', () => {
+  it('prices a listed Codex model at its own rates and window', () => {
+    const m = resolveModel('gpt-6.1-terra');
+    expect(m).toMatchObject({ canonical: 'gpt-6.1-terra', window: 500000, approximate: false });
+    expect(m.pricing).toMatchObject({ input: 1, output: 5, cacheRead: 0.05 });
+  });
+  it('prices an unknown gpt model as the Codex fallback, not as a Claude model', () => {
+    const m = resolveModel('gpt-9-nova');
+    expect(m.approximate).toBe(true);
+    expect(m.canonical).toBe('gpt-9-nova');
+    expect(m.pricing).toEqual(resolveModel('gpt-6.2-sol').pricing);
+    expect(m.window).toBe(resolveModel('gpt-6.2-sol').window);
+  });
+  it('applies no Claude Code compaction threshold to a Codex model', () => {
+    expect(resolveModel('gpt-6.1-terra').compactAt).toBe(500000);
+    expect(resolveModel('gpt-9-nova').compactAt).toBe(resolveModel('gpt-9-nova').window);
+  });
+  it('still falls back to the Claude model for any other unknown name', () => {
+    expect(resolveModel('mystery').pricing).toEqual(resolveModel('claude-opus-5-5').pricing);
+  });
+});
