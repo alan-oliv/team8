@@ -83,7 +83,8 @@ describe('the cache multipliers the whole model turns on', () => {
     for (const rate of RATES()) expect(rate.cacheWrite).toBeCloseTo(rate.input * 1.25, 10);
   });
 
-  const READ_SHARE: Record<string, number> = { 'claude-opus-5-5': 0.05, 'claude-fable-5-1': 0.025 };
+  const READ_SHARE: Record<string, number> = { 'claude-opus-5-5': 0.05, 'claude-fable-5-1': 0.025,
+    'gpt-6.3-astra': 0.05, 'gpt-6.2-sol': 0.05, 'gpt-6.1-terra': 0.05 };
 
   it("prices a cache read at its model's share of the input rate", () => {
     for (const rate of RATES()) expect(rate.cacheRead).toBeCloseTo(rate.input * (READ_SHARE[rate.model] ?? 0.1), 10);
